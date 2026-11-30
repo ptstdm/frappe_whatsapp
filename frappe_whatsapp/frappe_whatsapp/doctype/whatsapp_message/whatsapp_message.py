@@ -344,18 +344,21 @@ class WhatsAppMessage(Document):
         # message's own product fields when the caller didn't pre-set
         # product_catalog_json (Bulk WhatsApp Message sets it; a standalone send
         # does not). Shared builder with Bulk so the action JSON can't diverge.
-        if (
-            not self.product_catalog_json
-            and self.get("product_ids")
-            and self.get("thumbnail_product_retailer_id")
-            and any(b.button_type == "Multi-Product Message" for b in (template.buttons or []))
-        ):
-            from frappe_whatsapp.utils import build_mpm_action
-            action = build_mpm_action(
-                self.thumbnail_product_retailer_id, self.product_ids, self.get("mpm_header")
+        if not self.product_catalog_json:
+            mpm_btn = next(
+                (b for b in (template.buttons or []) if b.button_type == "Multi-Product Message"),
+                None,
             )
-            if action:
-                self.product_catalog_json = json.dumps(action)
+            if mpm_btn:
+                from frappe_whatsapp.utils import build_mpm_action
+                # Message fields override; otherwise fall back to the button's config.
+                action = build_mpm_action(
+                    self.get("thumbnail_product_retailer_id") or mpm_btn.thumbnail_product_retailer_id,
+                    self.get("product_ids") or mpm_btn.product_ids,
+                    self.get("mpm_header") or mpm_btn.mpm_header,
+                )
+                if action:
+                    self.product_catalog_json = json.dumps(action)
 
         # We check this before standard buttons because MPM is an interactive action
         has_mpm = False
@@ -411,15 +414,19 @@ class WhatsAppMessage(Document):
                         "index": current_idx,
                         "parameters": [{"type": "text", "text": url}]
                     })
-                elif btn.button_type == "Catalog" and self.get("thumbnail_product_retailer_id"):
+                elif btn.button_type == "Catalog" and (
+                    self.get("thumbnail_product_retailer_id") or btn.thumbnail_product_retailer_id
+                ):
                     # Catalog: show the full catalog with this product as thumbnail.
+                    # Message field overrides; otherwise fall back to the button's config.
+                    thumb = self.get("thumbnail_product_retailer_id") or btn.thumbnail_product_retailer_id
                     button_parameters.append({
                         "type": "button",
                         "sub_type": "catalog",
                         "index": current_idx,
                         "parameters": [{
                             "type": "action",
-                            "action": {"thumbnail_product_retailer_id": self.thumbnail_product_retailer_id},
+                            "action": {"thumbnail_product_retailer_id": thumb},
                         }],
                     })
                 elif btn.button_type == "Flow":

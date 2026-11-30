@@ -226,8 +226,32 @@ class WhatsAppTemplates(Document):
                 specials.append("Flow")
             elif bt == "Multi-Product Message":
                 specials.append("MPM")
+                # Structural checks only — retailer IDs are free-form merchant SKUs and the
+                # token lacks catalog_management, so Meta validates real existence at send (#131009).
+                parts = (btn.product_ids or "").split(",")
+                ids = [p.strip() for p in parts if p.strip()]
+                if not ids:
+                    frappe.throw(_("Button {0} (Multi-Product Message): add at least one Product ID "
+                                   "(comma-separated retailer IDs from Commerce Manager).").format(i))
+                if any(not p.strip() for p in parts):
+                    frappe.throw(_("Button {0} (Multi-Product Message): remove the blank Product ID "
+                                   "(no empty entries or trailing commas).").format(i))
+                if len(ids) > 30:
+                    frappe.throw(_("Button {0} (Multi-Product Message): up to 30 Product IDs are "
+                                   "allowed (got {1}).").format(i, len(ids)))
+                if not btn.thumbnail_product_retailer_id:
+                    frappe.throw(_("Button {0} (Multi-Product Message): Thumbnail Product Retailer ID "
+                                   "is required.").format(i))
+                if btn.thumbnail_product_retailer_id.strip() not in ids:
+                    frappe.throw(_("Button {0} (Multi-Product Message): the Thumbnail Product Retailer "
+                                   "ID must be one of the Product IDs.").format(i))
+                if btn.mpm_header and len(btn.mpm_header.strip()) > 24:
+                    frappe.throw(_("Button {0} (Multi-Product Message): Product List Heading must be "
+                                   "24 characters or fewer.").format(i))
             elif bt == "Catalog":
                 specials.append("Catalog")
+                if not btn.thumbnail_product_retailer_id:
+                    frappe.throw(_("Button {0} (Catalog): Thumbnail Product Retailer ID is required.").format(i))
 
         for kind in ("Flow", "MPM", "Catalog"):
             if specials.count(kind) > 1:

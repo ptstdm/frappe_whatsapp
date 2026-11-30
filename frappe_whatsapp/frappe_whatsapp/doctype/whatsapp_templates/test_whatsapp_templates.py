@@ -928,9 +928,13 @@ class TestWhatsAppTemplates(IntegrationTestCase):
     def test_catalog_button_create_payload(self, mock_post):
         mock_post.return_value = {"id": "ct1", "status": "PENDING"}
         doc = self._new_template_doc(template_name="test_tmpl_catok", template="Order update")
-        doc.append("buttons", {"button_type": "Catalog", "button_label": "View catalog"})
+        doc.append("buttons", {
+            "button_type": "Catalog", "button_label": "View catalog",
+            "thumbnail_product_retailer_id": "SKU1",
+        })
         doc.insert(ignore_permissions=True)
         btn = self._sent_buttons(mock_post)[0]
+        # thumbnail is a send-time field; the create payload stays catalog + text only
         self.assertEqual(btn, {"type": "CATALOG", "text": "View catalog"})
 
     # --- Copilot review follow-ups (findings 1-4) ---
@@ -1062,3 +1066,65 @@ class TestWhatsAppTemplates(IntegrationTestCase):
         with self.assertRaises(frappe.ValidationError):
             doc.save(ignore_permissions=True)
         mock_post.assert_not_called()
+
+    # --- SRO-2026-10-00230 (cont.): MPM / Catalog button product-config validation ---
+    @patch("frappe_whatsapp.frappe_whatsapp.doctype.whatsapp_templates.whatsapp_templates.make_post_request")
+    def test_mpm_without_products_blocks(self, mock_post):
+        doc = self._new_template_doc(template_name="test_tmpl_mpmnop", template="Order update")
+        doc.append("buttons", {"button_type": "Multi-Product Message", "button_label": "View"})
+        with self.assertRaises(frappe.ValidationError):
+            doc.insert(ignore_permissions=True)
+        mock_post.assert_not_called()
+
+    @patch("frappe_whatsapp.frappe_whatsapp.doctype.whatsapp_templates.whatsapp_templates.make_post_request")
+    def test_mpm_blank_product_id_blocks(self, mock_post):
+        doc = self._new_template_doc(template_name="test_tmpl_mpmblank", template="Order update")
+        doc.append("buttons", {
+            "button_type": "Multi-Product Message", "button_label": "View",
+            "product_ids": "SKU1,,SKU2", "thumbnail_product_retailer_id": "SKU1",
+        })
+        with self.assertRaises(frappe.ValidationError):
+            doc.insert(ignore_permissions=True)
+        mock_post.assert_not_called()
+
+    @patch("frappe_whatsapp.frappe_whatsapp.doctype.whatsapp_templates.whatsapp_templates.make_post_request")
+    def test_mpm_over_30_products_blocks(self, mock_post):
+        ids = ",".join(f"SKU{i}" for i in range(31))
+        doc = self._new_template_doc(template_name="test_tmpl_mpm31", template="Order update")
+        doc.append("buttons", {
+            "button_type": "Multi-Product Message", "button_label": "View",
+            "product_ids": ids, "thumbnail_product_retailer_id": "SKU0",
+        })
+        with self.assertRaises(frappe.ValidationError):
+            doc.insert(ignore_permissions=True)
+        mock_post.assert_not_called()
+
+    @patch("frappe_whatsapp.frappe_whatsapp.doctype.whatsapp_templates.whatsapp_templates.make_post_request")
+    def test_mpm_thumbnail_not_in_products_blocks(self, mock_post):
+        doc = self._new_template_doc(template_name="test_tmpl_mpmthumb", template="Order update")
+        doc.append("buttons", {
+            "button_type": "Multi-Product Message", "button_label": "View",
+            "product_ids": "SKU1,SKU2", "thumbnail_product_retailer_id": "SKU9",
+        })
+        with self.assertRaises(frappe.ValidationError):
+            doc.insert(ignore_permissions=True)
+        mock_post.assert_not_called()
+
+    @patch("frappe_whatsapp.frappe_whatsapp.doctype.whatsapp_templates.whatsapp_templates.make_post_request")
+    def test_catalog_without_thumbnail_blocks(self, mock_post):
+        doc = self._new_template_doc(template_name="test_tmpl_catnop", template="Order update")
+        doc.append("buttons", {"button_type": "Catalog", "button_label": "Shop"})
+        with self.assertRaises(frappe.ValidationError):
+            doc.insert(ignore_permissions=True)
+        mock_post.assert_not_called()
+
+    @patch("frappe_whatsapp.frappe_whatsapp.doctype.whatsapp_templates.whatsapp_templates.make_post_request")
+    def test_mpm_well_formed_saves(self, mock_post):
+        mock_post.return_value = {"id": "mpmok", "status": "PENDING"}
+        doc = self._new_template_doc(template_name="test_tmpl_mpmok", template="Order update")
+        doc.append("buttons", {
+            "button_type": "Multi-Product Message", "button_label": "View",
+            "product_ids": "SKU1, SKU2", "thumbnail_product_retailer_id": "SKU1", "mpm_header": "Picks",
+        })
+        doc.insert(ignore_permissions=True)
+        self.assertTrue(mock_post.called)

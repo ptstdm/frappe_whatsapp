@@ -519,6 +519,31 @@ class TestWhatsAppMessage(IntegrationTestCase):
         self.assertIn("flow_token", action)
         self.assertNotIn("flow_action_data", action)
 
+    def test_send_mpm_from_button_config(self):
+        """A message with no product fields falls back to the template button's MPM config."""
+        name = self._make_template_with_buttons(
+            "test_msg_mpm_btn",
+            [{"button_type": "Multi-Product Message", "button_label": "View",
+              "thumbnail_product_retailer_id": "BSKU1", "product_ids": "BSKU1,BSKU2", "mpm_header": "Btn"}],
+        )
+        comps = self._send_capture(template=name)  # no product fields on the message
+        self.assertEqual(comps[0]["sub_type"], "mpm")
+        action = comps[0]["parameters"][0]["action"]
+        self.assertEqual(action["thumbnail_product_retailer_id"], "BSKU1")
+        self.assertEqual(
+            [p["product_retailer_id"] for p in action["sections"][0]["product_items"]], ["BSKU1", "BSKU2"]
+        )
+
+    def test_send_catalog_from_button_config(self):
+        """A message with no thumbnail falls back to the template button's Catalog thumbnail."""
+        name = self._make_template_with_buttons(
+            "test_msg_cat_btn",
+            [{"button_type": "Catalog", "button_label": "Shop", "thumbnail_product_retailer_id": "BSKU9"}],
+        )
+        comps = self._send_capture(template=name)  # no thumbnail on the message
+        self.assertEqual(comps[0]["sub_type"], "catalog")
+        self.assertEqual(comps[0]["parameters"][0]["action"], {"thumbnail_product_retailer_id": "BSKU9"})
+
 
 class TestApplyWhatsappMessageStatus(FrappeTestCase):
     """apply_whatsapp_message_status retries through transient 1020/1213 and is non-fatal.

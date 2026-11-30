@@ -328,3 +328,33 @@ class TestBulkWhatsAppMessage(IntegrationTestCase):
 
         # Cleanup
         frappe.delete_doc("WhatsApp Recipient List", rec_list.name, force=True)
+
+    def test_mpm_falls_back_to_template_button(self):
+        """Bulk with no product fields resolves MPM products from the template's button."""
+        from frappe_whatsapp.utils import build_mpm_action
+        full = "test_bulk_mpm_tmpl-en"
+        if not frappe.db.exists("WhatsApp Templates", full):
+            tmpl = frappe.get_doc({
+                "doctype": "WhatsApp Templates", "template_name": "test_bulk_mpm_tmpl",
+                "actual_name": "test_bulk_mpm_tmpl", "template": "Hello", "category": "MARKETING",
+                "language": frappe.db.get_value("Language", {"language_code": "en"}) or "en",
+                "language_code": "en", "whatsapp_account": "Test WA Bulk Account",
+                "status": "APPROVED", "id": "test_bulk_mpm_tmpl_id", "name": full,
+            })
+            tmpl.flags.ignore_validate = True
+            tmpl.db_insert()
+            frappe.get_doc({
+                "doctype": "WhatsApp Button", "parent": full, "parenttype": "WhatsApp Templates",
+                "parentfield": "buttons", "idx": 1,
+                "button_type": "Multi-Product Message", "button_label": "View",
+                "thumbnail_product_retailer_id": "KSKU1", "product_ids": "KSKU1,KSKU2", "mpm_header": "H",
+            }).db_insert()
+            frappe.db.commit()  # nosemgrep: frappe-manual-commit -- test fixture must be visible to later queries
+
+        bulk = frappe.new_doc("Bulk WhatsApp Message")
+        bulk.whatsapp_account = "Test WA Bulk Account"
+        bulk.use_template = 1
+        bulk.template = full
+        # no is_mpm / product fields set on the bulk itself
+        action = bulk.get_mpm_action_json()
+        self.assertEqual(action, build_mpm_action("KSKU1", "KSKU1,KSKU2", "H"))

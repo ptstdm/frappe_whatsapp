@@ -246,11 +246,29 @@ class BulkWhatsAppMessage(Document):
 
     def get_mpm_action_json(self):
         """Constructs the Meta MPM 'action' JSON (shared builder with the single
-        send path so the shape can't diverge)."""
-        if not self.whatsapp_account or not self.thumbnail_product_retailer_id or not self.product_ids:
+        send path so the shape can't diverge). This bulk's own fields are an
+        explicit override; when empty, fall back to the template's MPM button
+        config (the canonical source)."""
+        if not self.whatsapp_account:
             return None
 
-        if len({p.strip() for p in self.product_ids.split(",") if p.strip()}) > 30:
+        thumb = self.thumbnail_product_retailer_id
+        product_ids = self.product_ids
+        header = self.mpm_header
+        if (not thumb or not product_ids) and self.use_template and self.template:
+            tmpl = frappe.get_doc("WhatsApp Templates", self.template)
+            mpm_btn = next(
+                (b for b in (tmpl.buttons or []) if b.button_type == "Multi-Product Message"), None
+            )
+            if mpm_btn:
+                thumb = thumb or mpm_btn.thumbnail_product_retailer_id
+                product_ids = product_ids or mpm_btn.product_ids
+                header = header or mpm_btn.mpm_header
+
+        if not thumb or not product_ids:
+            return None
+
+        if len({p.strip() for p in product_ids.split(",") if p.strip()}) > 30:
             frappe.msgprint(_("Note: Only the first 30 products were included due to WhatsApp limitations."),
                             indicator="orange")
-        return build_mpm_action(self.thumbnail_product_retailer_id, self.product_ids, self.mpm_header)
+        return build_mpm_action(thumb, product_ids, header)

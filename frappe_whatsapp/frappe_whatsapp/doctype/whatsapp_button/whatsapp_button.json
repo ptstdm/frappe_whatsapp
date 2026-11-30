@@ -14,7 +14,10 @@
   "url_type",
   "flow",
   "flow_action",
-  "navigate_screen"
+  "navigate_screen",
+  "thumbnail_product_retailer_id",
+  "product_ids",
+  "mpm_header"
  ],
  "fields": [
   {
@@ -79,6 +82,27 @@
    "fieldtype": "Data",
    "label": "Navigate Screen",
    "description": "Screen id to open. Defaults to the flow's first screen."
+  },
+  {
+   "depends_on": "eval:[\"Multi-Product Message\", \"Catalog\"].includes(doc.button_type)",
+   "fieldname": "thumbnail_product_retailer_id",
+   "fieldtype": "Data",
+   "label": "Thumbnail Product Retailer ID",
+   "description": "The product's Content ID (retailer ID) from Meta Commerce Manager, shown as the preview image on the button. For a Multi-Product button it must also appear in Product IDs below. Example: SKU123."
+  },
+  {
+   "depends_on": "eval:doc.button_type == \"Multi-Product Message\"",
+   "fieldname": "product_ids",
+   "fieldtype": "Small Text",
+   "label": "Product IDs",
+   "description": "Comma-separated product Content IDs (retailer IDs) from Meta Commerce Manager, in the order to display. Up to 30. Example: SKU123, SKU456, SKU789."
+  },
+  {
+   "depends_on": "eval:doc.button_type == \"Multi-Product Message\"",
+   "fieldname": "mpm_header",
+   "fieldtype": "Data",
+   "label": "Product List Heading",
+   "description": "Optional heading shown above the product list (e.g. 'Our Picks'). Keep it short. Defaults to 'Our Products'."
   }
  ],
  "index_web_pages_for_search": 1,

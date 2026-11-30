@@ -44,6 +44,30 @@ frappe.ui.form.on('WhatsApp Templates', {
 			if (btn.button_type === "Flow" && !btn.flow) {
 				frappe.throw(__("Button {0} (Flow): select a WhatsApp Flow.", [n]));
 			}
+			if (btn.button_type === "Multi-Product Message") {
+				const parts = (btn.product_ids || "").split(",");
+				const ids = parts.map(p => p.trim()).filter(p => p);
+				if (!ids.length) {
+					frappe.throw(__("Button {0} (Multi-Product Message): add at least one Product ID (comma-separated retailer IDs from Commerce Manager).", [n]));
+				}
+				if (parts.some(p => !p.trim())) {
+					frappe.throw(__("Button {0} (Multi-Product Message): remove the blank Product ID (no empty entries or trailing commas).", [n]));
+				}
+				if (ids.length > 30) {
+					frappe.throw(__("Button {0} (Multi-Product Message): up to 30 Product IDs are allowed (got {1}).", [n, ids.length]));
+				}
+				if (!btn.thumbnail_product_retailer_id) {
+					frappe.throw(__("Button {0} (Multi-Product Message): Thumbnail Product Retailer ID is required.", [n]));
+				} else if (!ids.includes(btn.thumbnail_product_retailer_id.trim())) {
+					frappe.throw(__("Button {0} (Multi-Product Message): the Thumbnail Product Retailer ID must be one of the Product IDs.", [n]));
+				}
+				if (btn.mpm_header && btn.mpm_header.trim().length > 24) {
+					frappe.throw(__("Button {0} (Multi-Product Message): Product List Heading must be 24 characters or fewer.", [n]));
+				}
+			}
+			if (btn.button_type === "Catalog" && !btn.thumbnail_product_retailer_id) {
+				frappe.throw(__("Button {0} (Catalog): Thumbnail Product Retailer ID is required.", [n]));
+			}
 		});
 
 		

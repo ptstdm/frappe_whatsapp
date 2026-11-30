@@ -12,7 +12,7 @@ from frappe.model.document import Document
 from frappe.utils import add_to_date, datetime, nowdate
 from frappe.utils.safe_exec import get_safe_globals, safe_exec
 
-from frappe_whatsapp.utils import get_whatsapp_account
+from frappe_whatsapp.utils import build_mpm_action, get_whatsapp_account
 
 
 # Scheduled sends fan out onto the long queue in chunks so a single large notification
@@ -318,26 +318,49 @@ class WhatsAppNotification(Document):
                                 ]
                             })
                     elif btn.button_type == "Multi-Product Message":
-                        # MPM requires a catalog_id and product_retailer_ids
-                        if button_fields:
+                        # Products are configured on the button (Commerce Manager retailer IDs).
+                        # A legacy button_fields value holding a pre-built action JSON on the
+                        # reference doc is still honored as an override.
+                        action = doc.get(button_fields.pop(0)) if button_fields else None
+                        if not action:
+                            action = build_mpm_action(
+                                btn.thumbnail_product_retailer_id, btn.product_ids, btn.mpm_header
+                            )
+                        if action:
                             data['template']['components'].append({
                                 "type": "button",
                                 "sub_type": "mpm",
                                 "index": str(idx),
-                                "parameters": [
-                                    {"type": "action", "action": doc.get(button_fields.pop(0))}
-                                ]
+                                "parameters": [{"type": "action", "action": action}]
                             })
                     elif btn.button_type == "Catalog":
-                        if button_fields:
+                        action = doc.get(button_fields.pop(0)) if button_fields else None
+                        if not action and btn.thumbnail_product_retailer_id:
+                            action = {"thumbnail_product_retailer_id": btn.thumbnail_product_retailer_id}
+                        if action:
                             data['template']['components'].append({
                                 "type": "button",
                                 "sub_type": "catalog",
                                 "index": str(idx),
-                                "parameters": [
-                                    {"type": "action", "action": doc.get(button_fields.pop(0))}
-                                ]
+                                "parameters": [{"type": "action", "action": action}]
                             })
+                    elif btn.button_type == "Flow":
+                        # Flow: per-recipient token (+ the screen to open for the navigate action;
+                        # data_exchange flows initialise through their endpoint, no screen).
+                        flow_doc = frappe.get_doc("WhatsApp Flow", btn.flow)
+                        action = {"flow_token": frappe.generate_hash(length=16)}
+                        if (btn.flow_action or "navigate") == "navigate":
+                            screen = btn.navigate_screen or (
+                                flow_doc.screens[0].screen_id if flow_doc.screens else None
+                            )
+                            if screen:
+                                action["flow_action_data"] = {"screen": screen}
+                        data['template']['components'].append({
+                            "type": "button",
+                            "sub_type": "flow",
+                            "index": str(idx),
+                            "parameters": [{"type": "action", "action": action}]
+                        })
 
             self.notify(data, doc_data)
 
