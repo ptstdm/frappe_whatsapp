@@ -8,6 +8,8 @@ from frappe.utils import cint, get_datetime, now
 from frappe.model.document import Document
 from frappe.model.naming import make_autoname
 
+from frappe_whatsapp.utils import build_mpm_action
+
 # Add these files to your frappe_whatsapp app
 
 # 1. First, create a new DocType for Bulk WhatsApp Messaging
@@ -243,27 +245,30 @@ class BulkWhatsAppMessage(Document):
         }
 
     def get_mpm_action_json(self):
-        """Constructs the Meta 'action' JSON by fetching Catalog ID from the Account"""
-        if not self.whatsapp_account or not self.thumbnail_product_retailer_id or not self.product_ids:
+        """Constructs the Meta MPM 'action' JSON (shared builder with the single
+        send path so the shape can't diverge). This bulk's own fields are an
+        explicit override; when empty, fall back to the template's MPM button
+        config (the canonical source)."""
+        if not self.whatsapp_account:
             return None
 
-        raw_ids = self.product_ids
-        # Clean the product list from the user input
-        # Convert to a set to remove duplicates, then back to a list
-        product_list = list(dict.fromkeys([p.strip() for p in raw_ids.split(",") if p.strip()]))
+        thumb = self.thumbnail_product_retailer_id
+        product_ids = self.product_ids
+        header = self.mpm_header
+        if (not thumb or not product_ids or not header) and self.use_template and self.template:
+            tmpl = frappe.get_doc("WhatsApp Templates", self.template)
+            mpm_btn = next(
+                (b for b in (tmpl.buttons or []) if b.button_type == "Multi-Product Message"), None
+            )
+            if mpm_btn:
+                thumb = thumb or mpm_btn.thumbnail_product_retailer_id
+                product_ids = product_ids or mpm_btn.product_ids
+                header = header or mpm_btn.mpm_header
 
-        if len(product_list) > 30:
-            product_list = product_list[:30]
+        if not thumb or not product_ids:
+            return None
+
+        if len({p.strip() for p in product_ids.split(",") if p.strip()}) > 30:
             frappe.msgprint(_("Note: Only the first 30 products were included due to WhatsApp limitations."),
                             indicator="orange")
-        return {
-            "thumbnail_product_retailer_id": self.thumbnail_product_retailer_id,
-            "sections": [
-                {
-                    "title": self.mpm_header or "Our Products",
-                    "product_items": [
-                        {"product_retailer_id": pid} for pid in product_list
-                    ]
-                }
-            ]
-        }
+        return build_mpm_action(thumb, product_ids, header)

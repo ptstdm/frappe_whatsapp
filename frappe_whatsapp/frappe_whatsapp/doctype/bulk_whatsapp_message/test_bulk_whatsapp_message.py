@@ -328,3 +328,64 @@ class TestBulkWhatsAppMessage(IntegrationTestCase):
 
         # Cleanup
         frappe.delete_doc("WhatsApp Recipient List", rec_list.name, force=True)
+
+    def test_mpm_falls_back_to_template_button(self):
+        """Bulk with no product fields resolves MPM products from the template's button."""
+        from frappe_whatsapp.utils import build_mpm_action
+        full = "test_bulk_mpm_tmpl-en"
+        if not frappe.db.exists("WhatsApp Templates", full):
+            tmpl = frappe.get_doc({
+                "doctype": "WhatsApp Templates", "template_name": "test_bulk_mpm_tmpl",
+                "actual_name": "test_bulk_mpm_tmpl", "template": "Hello", "category": "MARKETING",
+                "language": frappe.db.get_value("Language", {"language_code": "en"}) or "en",
+                "language_code": "en", "whatsapp_account": "Test WA Bulk Account",
+                "status": "APPROVED", "id": "test_bulk_mpm_tmpl_id", "name": full,
+            })
+            tmpl.flags.ignore_validate = True
+            tmpl.db_insert()
+            frappe.get_doc({
+                "doctype": "WhatsApp Button", "parent": full, "parenttype": "WhatsApp Templates",
+                "parentfield": "buttons", "idx": 1,
+                "button_type": "Multi-Product Message", "button_label": "View",
+                "thumbnail_product_retailer_id": "KSKU1", "product_ids": "KSKU1,KSKU2", "mpm_header": "H",
+            }).db_insert()
+            frappe.db.commit()  # nosemgrep: frappe-manual-commit -- test fixture must be visible to later queries
+
+        bulk = frappe.new_doc("Bulk WhatsApp Message")
+        bulk.whatsapp_account = "Test WA Bulk Account"
+        bulk.use_template = 1
+        bulk.template = full
+        # no is_mpm / product fields set on the bulk itself
+        action = bulk.get_mpm_action_json()
+        self.assertEqual(action, build_mpm_action("KSKU1", "KSKU1,KSKU2", "H"))
+
+    def test_mpm_header_falls_back_when_only_heading_empty(self):
+        """Bulk overrides thumbnail + product IDs but leaves the heading empty — the
+        template button's heading must still win, not the "Our Products" default
+        (Finding 2)."""
+        from frappe_whatsapp.utils import build_mpm_action
+        # Reuse (idempotently build) the template fixture: button heading "H".
+        self.test_mpm_falls_back_to_template_button()
+        bulk = frappe.new_doc("Bulk WhatsApp Message")
+        bulk.whatsapp_account = "Test WA Bulk Account"
+        bulk.use_template = 1
+        bulk.template = "test_bulk_mpm_tmpl-en"
+        bulk.thumbnail_product_retailer_id = "OWN1"
+        bulk.product_ids = "OWN1,OWN2"
+        # mpm_header deliberately left empty -> must fall back to the button's "H"
+        action = bulk.get_mpm_action_json()
+        self.assertEqual(action["sections"][0]["title"], "H")
+        self.assertEqual(action, build_mpm_action("OWN1", "OWN1,OWN2", "H"))
+
+    def test_build_mpm_action_trims_thumbnail_and_heading(self):
+        """build_mpm_action trims the thumbnail and heading, matching validate_buttons,
+        so surrounding spaces can't turn a validated retailer ID into an unknown one
+        or pad the heading (Finding 4)."""
+        from frappe_whatsapp.utils import build_mpm_action
+        action = build_mpm_action(" SKU1 ", "SKU1, SKU2 ", "  Picks  ")
+        self.assertEqual(action["thumbnail_product_retailer_id"], "SKU1")
+        self.assertEqual(action["sections"][0]["title"], "Picks")
+        self.assertEqual(
+            [p["product_retailer_id"] for p in action["sections"][0]["product_items"]],
+            ["SKU1", "SKU2"],
+        )

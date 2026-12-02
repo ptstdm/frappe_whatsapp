@@ -2,17 +2,75 @@
 // For license information, please see license.txt
 
 frappe.ui.form.on('WhatsApp Templates', {
-	// Mirror the server-side checks so the user gets immediate feedback before the
-	// save round-trip. The server (validate) stays authoritative.
 	validate: function (frm) {
 		const example = "Ravi,10 AM,04 Oct 2026 07:24 PM";
 
-		// SRO-2026-10-00227: a media header needs a sample file.
+		// a media header needs a sample file.
 		if (["IMAGE", "DOCUMENT"].includes(frm.doc.header_type) && !frm.doc.sample) {
 			frappe.throw(__("Header Type {0} needs a sample file for Meta review. Attach one in Sample.", [frm.doc.header_type]));
 		}
 
-		// Open Point 1: BODY sample values must match the {{n}} placeholders.
+		// Template Label must make a valid Meta name (new docs).
+		if (frm.is_new()) {
+			const actual = (frm.doc.template_name || "").trim().toLowerCase().replace(/ /g, "_");
+			if (!actual || !/^[a-z0-9_]+$/.test(actual)) {
+				frappe.throw(__("Template Label can use only letters, numbers and spaces. Remove any other characters (e.g. hyphens)."));
+			}
+		}
+
+		// TEXT header with a variable needs a Sample. Only enforce
+		if (frm.is_new() && frm.doc.header_type === "TEXT" && /\{\{\s*\d+\s*\}\}/.test(frm.doc.header || "") && !frm.doc.sample) {
+			frappe.throw(__("The Header text contains a variable, so a Sample value is required."));
+		}
+
+		(frm.doc.buttons || []).forEach((btn, i) => {
+			const n = i + 1;
+			if (btn.button_type === "Call Phone" && !btn.phone_number) {
+				frappe.throw(__("Button {0} (Call Phone): Phone Number is required.", [n]));
+			}
+			if (btn.button_type === "Visit Website") {
+				if (!btn.website_url) {
+					frappe.throw(__("Button {0} (Visit Website): Website URL is required.", [n]));
+				}
+				if (btn.url_type === "Dynamic") {
+					if (!/\{\{\s*\d+\s*\}\}/.test(btn.website_url || "")) {
+						frappe.throw(__("Button {0} (Visit Website, Dynamic): the URL must contain a variable placeholder.", [n]));
+					}
+					if (!btn.example_url) {
+						frappe.throw(__("Button {0} (Visit Website, Dynamic): an Example URL is required.", [n]));
+					}
+				}
+			}
+			if (btn.button_type === "Flow" && !btn.flow) {
+				frappe.throw(__("Button {0} (Flow): select a WhatsApp Flow.", [n]));
+			}
+			if (btn.button_type === "Multi-Product Message") {
+				const parts = (btn.product_ids || "").split(",");
+				const ids = parts.map(p => p.trim()).filter(p => p);
+				if (!ids.length) {
+					frappe.throw(__("Button {0} (Multi-Product Message): add at least one Product ID (comma-separated retailer IDs from Commerce Manager).", [n]));
+				}
+				if (parts.some(p => !p.trim())) {
+					frappe.throw(__("Button {0} (Multi-Product Message): remove the blank Product ID (no empty entries or trailing commas).", [n]));
+				}
+				if (ids.length > 30) {
+					frappe.throw(__("Button {0} (Multi-Product Message): up to 30 Product IDs are allowed (got {1}).", [n, ids.length]));
+				}
+				if (!btn.thumbnail_product_retailer_id) {
+					frappe.throw(__("Button {0} (Multi-Product Message): Thumbnail Product Retailer ID is required.", [n]));
+				} else if (!ids.includes(btn.thumbnail_product_retailer_id.trim())) {
+					frappe.throw(__("Button {0} (Multi-Product Message): the Thumbnail Product Retailer ID must be one of the Product IDs.", [n]));
+				}
+				if (btn.mpm_header && btn.mpm_header.trim().length > 24) {
+					frappe.throw(__("Button {0} (Multi-Product Message): Product List Heading must be 24 characters or fewer.", [n]));
+				}
+			}
+			if (btn.button_type === "Catalog" && !btn.thumbnail_product_retailer_id) {
+				frappe.throw(__("Button {0} (Catalog): Thumbnail Product Retailer ID is required.", [n]));
+			}
+		});
+
+		
 		const body = frm.doc.template || "";
 		const nums = (body.match(/\{\{\s*\d+\s*\}\}/g) || []).map(m => parseInt(m.replace(/\D/g, ""), 10));
 		const distinct = Array.from(new Set(nums)).sort((a, b) => a - b);
@@ -20,7 +78,6 @@ frappe.ui.form.on('WhatsApp Templates', {
 
 		for (let i = 0; i < n; i++) {
 			if (distinct[i] !== i + 1) {
-				// No replace-args: keep the literal {{1}} in the message.
 				frappe.throw(__("Template variables must be numbered sequentially starting at {{1}} with no gaps."));
 			}
 		}
@@ -30,7 +87,6 @@ frappe.ui.form.on('WhatsApp Templates', {
 			if (raw.trim()) {
 				frappe.throw(__("The template body has no variables, so Sample Values must be empty."));
 			}
-			// Normalise whitespace-only input to empty, matching the server.
 			frm.doc.sample_values = "";
 			return;
 		}

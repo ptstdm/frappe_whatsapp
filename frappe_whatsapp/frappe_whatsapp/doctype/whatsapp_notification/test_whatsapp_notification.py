@@ -91,6 +91,54 @@ class TestWhatsAppNotification(IntegrationTestCase):
         doc.insert(ignore_permissions=True)
         return doc
 
+    def _make_template_with_buttons(self, name, buttons):
+        """db_insert a template + its button child rows (no Meta, no validate)."""
+        full = f"{name}-en"
+        if not frappe.db.exists("WhatsApp Templates", full):
+            tmpl = frappe.get_doc({
+                "doctype": "WhatsApp Templates", "template_name": name, "actual_name": name,
+                "template": "Hello", "category": "MARKETING",
+                "language": frappe.db.get_value("Language", {"language_code": "en"}) or "en",
+                "language_code": "en", "whatsapp_account": "Test WA Notif Account",
+                "status": "APPROVED", "id": f"id_{name}", "name": full,
+            })
+            tmpl.flags.ignore_validate = True
+            tmpl.db_insert()
+            for idx, b in enumerate(buttons, start=1):
+                frappe.get_doc({
+                    "doctype": "WhatsApp Button", "parent": full,
+                    "parenttype": "WhatsApp Templates", "parentfield": "buttons",
+                    "idx": idx, **b,
+                }).db_insert()
+            frappe.db.commit()  # nosemgrep: frappe-manual-commit -- test fixture must be visible to later queries
+        return full
+
+    def _ensure_notif_flow(self):
+        name = "test_notif_flow_fixture"
+        if not frappe.db.exists("WhatsApp Flow", name):
+            f = frappe.get_doc({
+                "doctype": "WhatsApp Flow", "flow_name": name,
+                "whatsapp_account": "Test WA Notif Account", "category": "OTHER",
+                "status": "Published", "flow_id": "notif_flow_123",
+            })
+            f.name = name
+            f.db_insert()
+            frappe.db.commit()  # nosemgrep: frappe-manual-commit -- test fixture must be visible to later queries
+        return name
+
+    def _prep_meta(self, mock_post, mid):
+        mock_post.return_value = {"messages": [{"id": mid}], "contacts": [{"wa_id": "919900112233"}]}
+        frappe.flags.integration_request = MagicMock()
+        frappe.flags.integration_request.json.return_value = {"messages": [{"id": mid}]}
+
+    def _sent_button(self, mock_post):
+        ca = mock_post.call_args
+        data = json.loads(ca.kwargs.get("data") or ca[1].get("data"))
+        for c in data["template"]["components"]:
+            if c.get("type") == "button":
+                return c
+        return None
+
     def test_notification_creation(self):
         """Test basic notification creation."""
         doc = self._make_notification()
@@ -199,6 +247,95 @@ class TestWhatsAppNotification(IntegrationTestCase):
         self.assertEqual(sent_data["to"], "919900112233")
         self.assertEqual(sent_data["type"], "template")
         self.assertEqual(sent_data["template"]["name"], "test_notif_template")
+
+    # --- SRO-2026-10-00230 (cont.): MPM / Catalog / Flow from button config ---
+    @patch("frappe_whatsapp.frappe_whatsapp.doctype.whatsapp_notification.whatsapp_notification.make_post_request")
+    def test_notification_sends_mpm_from_button(self, mock_post):
+        """MPM products come from the template button (not a reference-doc field)."""
+        from frappe_whatsapp.utils import build_mpm_action
+        self._prep_meta(mock_post, "wamid.notif_mpm")
+        tmpl = self._make_template_with_buttons("test_notif_mpm", [{
+            "button_type": "Multi-Product Message", "button_label": "View",
+            "thumbnail_product_retailer_id": "SKU1", "product_ids": "SKU1,SKU2", "mpm_header": "Picks",
+        }])
+        doc = self._make_notification(notification_name="Test Notif MPM", template=tmpl)
+        user = frappe.get_doc("User", "Administrator")
+        user.mobile_no = "919900112233"
+        doc.send_template_message(user)
+        btn = self._sent_button(mock_post)
+        self.assertEqual(btn["sub_type"], "mpm")
+        self.assertEqual(btn["parameters"][0]["action"], build_mpm_action("SKU1", "SKU1,SKU2", "Picks"))
+
+    @patch("frappe_whatsapp.frappe_whatsapp.doctype.whatsapp_notification.whatsapp_notification.make_post_request")
+    def test_notification_sends_catalog_from_button(self, mock_post):
+        """Catalog thumbnail comes from the template button."""
+        self._prep_meta(mock_post, "wamid.notif_cat")
+        tmpl = self._make_template_with_buttons("test_notif_cat", [{
+            "button_type": "Catalog", "button_label": "Shop", "thumbnail_product_retailer_id": "SKU9",
+        }])
+        doc = self._make_notification(notification_name="Test Notif Catalog", template=tmpl)
+        user = frappe.get_doc("User", "Administrator")
+        user.mobile_no = "919900112233"
+        doc.send_template_message(user)
+        btn = self._sent_button(mock_post)
+        self.assertEqual(btn["sub_type"], "catalog")
+        self.assertEqual(btn["parameters"][0]["action"], {"thumbnail_product_retailer_id": "SKU9"})
+
+    @patch("frappe_whatsapp.frappe_whatsapp.doctype.whatsapp_notification.whatsapp_notification.make_post_request")
+    def test_notification_sends_flow_navigate(self, mock_post):
+        """Flow button sends via the notification path (new branch)."""
+        self._prep_meta(mock_post, "wamid.notif_flow")
+        flow = self._ensure_notif_flow()
+        tmpl = self._make_template_with_buttons("test_notif_flow", [{
+            "button_type": "Flow", "button_label": "Open", "flow": flow,
+            "flow_action": "navigate", "navigate_screen": "WELCOME",
+        }])
+        doc = self._make_notification(notification_name="Test Notif Flow", template=tmpl)
+        user = frappe.get_doc("User", "Administrator")
+        user.mobile_no = "919900112233"
+        doc.send_template_message(user)
+        btn = self._sent_button(mock_post)
+        self.assertEqual(btn["sub_type"], "flow")
+        action = btn["parameters"][0]["action"]
+        self.assertIn("flow_token", action)
+        self.assertEqual(action["flow_action_data"], {"screen": "WELCOME"})
+
+    @patch("frappe_whatsapp.frappe_whatsapp.doctype.whatsapp_notification.whatsapp_notification.make_post_request")
+    def test_notification_flow_data_exchange_omits_screen(self, mock_post):
+        """data_exchange Flow must not send flow_action_data via the notification path."""
+        self._prep_meta(mock_post, "wamid.notif_flow_dx")
+        flow = self._ensure_notif_flow()
+        tmpl = self._make_template_with_buttons("test_notif_flow_dx", [{
+            "button_type": "Flow", "button_label": "Open", "flow": flow,
+            "flow_action": "data_exchange", "navigate_screen": "WELCOME",
+        }])
+        doc = self._make_notification(notification_name="Test Notif Flow DX", template=tmpl)
+        user = frappe.get_doc("User", "Administrator")
+        user.mobile_no = "919900112233"
+        doc.send_template_message(user)
+        btn = self._sent_button(mock_post)
+        self.assertEqual(btn["sub_type"], "flow")
+        self.assertNotIn("flow_action_data", btn["parameters"][0]["action"])
+
+    @patch("frappe_whatsapp.frappe_whatsapp.doctype.whatsapp_notification.whatsapp_notification.make_post_request")
+    def test_notification_records_action_only_send(self, mock_post):
+        """An action-only (MPM) notification must still save the WhatsApp Message log.
+        Recording read param['text'] from a fixed button position, so the action
+        parameter raised KeyError after the send — logging a failure and saving no
+        message even though Meta accepted it (Finding 1)."""
+        self._prep_meta(mock_post, "wamid.notif_rec")
+        tmpl = self._make_template_with_buttons("test_notif_rec", [{
+            "button_type": "Multi-Product Message", "button_label": "View",
+            "thumbnail_product_retailer_id": "SKU1", "product_ids": "SKU1,SKU2", "mpm_header": "Picks",
+        }])
+        doc = self._make_notification(notification_name="Test Notif Rec", template=tmpl)
+        user = frappe.get_doc("User", "Administrator")
+        user.mobile_no = "919900112233"
+        doc.send_template_message(user)
+        self.assertTrue(
+            frappe.db.exists("WhatsApp Message", {"message_id": "wamid.notif_rec"}),
+            "action-only notification should record a WhatsApp Message, not a failure",
+        )
 
     @patch("frappe_whatsapp.frappe_whatsapp.doctype.whatsapp_notification.whatsapp_notification.make_post_request")
     def test_send_template_message_with_condition(self, mock_post):
