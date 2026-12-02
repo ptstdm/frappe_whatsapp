@@ -33,6 +33,7 @@ META_STORED_FIELDS = (
     "sample",
     "footer",
     "buttons",
+    "category",
 )
 
 # Meta's limit for approved templates: 1 edit per 24 hours, 10 per 30 days.
@@ -437,6 +438,8 @@ class WhatsAppTemplates(Document):
         """Update template to meta."""
         self.get_settings()
         data = {"components": []}
+        if self.has_value_changed("category"):
+            data["category"] = self.category
 
         body = {
             "type": "BODY",
