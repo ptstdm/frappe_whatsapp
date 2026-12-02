@@ -358,3 +358,34 @@ class TestBulkWhatsAppMessage(IntegrationTestCase):
         # no is_mpm / product fields set on the bulk itself
         action = bulk.get_mpm_action_json()
         self.assertEqual(action, build_mpm_action("KSKU1", "KSKU1,KSKU2", "H"))
+
+    def test_mpm_header_falls_back_when_only_heading_empty(self):
+        """Bulk overrides thumbnail + product IDs but leaves the heading empty — the
+        template button's heading must still win, not the "Our Products" default
+        (Finding 2)."""
+        from frappe_whatsapp.utils import build_mpm_action
+        # Reuse (idempotently build) the template fixture: button heading "H".
+        self.test_mpm_falls_back_to_template_button()
+        bulk = frappe.new_doc("Bulk WhatsApp Message")
+        bulk.whatsapp_account = "Test WA Bulk Account"
+        bulk.use_template = 1
+        bulk.template = "test_bulk_mpm_tmpl-en"
+        bulk.thumbnail_product_retailer_id = "OWN1"
+        bulk.product_ids = "OWN1,OWN2"
+        # mpm_header deliberately left empty -> must fall back to the button's "H"
+        action = bulk.get_mpm_action_json()
+        self.assertEqual(action["sections"][0]["title"], "H")
+        self.assertEqual(action, build_mpm_action("OWN1", "OWN1,OWN2", "H"))
+
+    def test_build_mpm_action_trims_thumbnail_and_heading(self):
+        """build_mpm_action trims the thumbnail and heading, matching validate_buttons,
+        so surrounding spaces can't turn a validated retailer ID into an unknown one
+        or pad the heading (Finding 4)."""
+        from frappe_whatsapp.utils import build_mpm_action
+        action = build_mpm_action(" SKU1 ", "SKU1, SKU2 ", "  Picks  ")
+        self.assertEqual(action["thumbnail_product_retailer_id"], "SKU1")
+        self.assertEqual(action["sections"][0]["title"], "Picks")
+        self.assertEqual(
+            [p["product_retailer_id"] for p in action["sections"][0]["product_items"]],
+            ["SKU1", "SKU2"],
+        )

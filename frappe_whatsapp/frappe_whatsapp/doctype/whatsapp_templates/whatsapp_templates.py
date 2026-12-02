@@ -742,6 +742,20 @@ def fetch():
 
                     # Update buttons
                     elif component["type"] == "BUTTONS":
+                        # Meta does not store the MPM/Catalog send-time fields
+                        # (product_ids / thumbnail / heading), so the delete+rebuild
+                        # below would wipe them — breaking the next save (validation)
+                        # and any send relying on button defaults. Preserve them by
+                        # type (one MPM and one Catalog button per template).
+                        preserved_product_config = {
+                            b.button_type: {
+                                "product_ids": b.product_ids,
+                                "thumbnail_product_retailer_id": b.thumbnail_product_retailer_id,
+                                "mpm_header": b.mpm_header,
+                            }
+                            for b in (doc.get("buttons") or [])
+                            if b.button_type in ("Multi-Product Message", "Catalog")
+                        }
                         doc.set("buttons", [])
                         frappe.db.delete("WhatsApp Button", {"parent": doc.name, "parenttype": "WhatsApp Templates"})
                         typeMap = {
@@ -788,6 +802,10 @@ def fetch():
                                     btn["flow_action"] = button["flow_action"].lower()
                                 if button.get("navigate_screen"):
                                     btn["navigate_screen"] = button["navigate_screen"]
+                            elif button["type"] in ("MPM", "CATALOG"):
+                                # Restore the local-only send config Meta doesn't keep.
+                                saved = preserved_product_config.get(typeMap[button["type"]], {})
+                                btn.update({k: v for k, v in saved.items() if v})
 
                             doc.append("buttons", btn)
 

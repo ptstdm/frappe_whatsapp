@@ -255,7 +255,7 @@ class BulkWhatsAppMessage(Document):
         thumb = self.thumbnail_product_retailer_id
         product_ids = self.product_ids
         header = self.mpm_header
-        if (not thumb or not product_ids) and self.use_template and self.template:
+        if (not thumb or not product_ids or not header) and self.use_template and self.template:
             tmpl = frappe.get_doc("WhatsApp Templates", self.template)
             mpm_btn = next(
                 (b for b in (tmpl.buttons or []) if b.button_type == "Multi-Product Message"), None

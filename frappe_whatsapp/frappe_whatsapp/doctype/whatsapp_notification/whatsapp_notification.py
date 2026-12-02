@@ -396,22 +396,29 @@ class WhatsAppNotification(Document):
             button_parameters = None
             raw_parameters = []
 
-            if data["template"]["components"]:
+            # Select components by type, not position: a media header sits between
+            # the body and the buttons, and a Flow/MPM/Catalog button carries an
+            # `action` parameter (no `text`), so positional access or reading
+            # `text` unconditionally would raise after the message was already sent.
+            components = data["template"]["components"] or []
+            body_component = next((c for c in components if c.get("type") == "body"), None)
+            if body_component:
                 raw_parameters = [
-                    param["text"]
-                    for param in data["template"]["components"][0]["parameters"]
+                    param["text"] for param in body_component["parameters"] if "text" in param
                 ]
                 parameters = frappe.json.dumps(raw_parameters, default=str)
 
-            if data["template"]["components"] and any(
-                component["type"] == "button"
-                for component in data["template"]["components"]
-            ):
-                button_parameters = [
-                    param["text"]
-                    for param in data["template"]["components"][1]["parameters"]
-                ]
-                button_parameters = frappe.json.dumps(button_parameters, default=str)
+            # Record only text button params (dynamic URL); an action-only button
+            # (MPM/Catalog/Flow) has nothing to log here.
+            button_text_params = [
+                param["text"]
+                for component in components
+                if component.get("type") == "button"
+                for param in component["parameters"]
+                if "text" in param
+            ]
+            if button_text_params:
+                button_parameters = frappe.json.dumps(button_text_params, default=str)
 
             rendered_message = self._render_template_text(raw_parameters, data)
             new_doc = {

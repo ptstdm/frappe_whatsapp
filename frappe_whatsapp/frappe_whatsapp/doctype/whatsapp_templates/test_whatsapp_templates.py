@@ -1146,6 +1146,47 @@ class TestWhatsAppTemplates(IntegrationTestCase):
         doc.insert(ignore_permissions=True)
         self.assertTrue(mock_post.called)
 
+    @patch("frappe.model.document.Document.get_password", return_value="mock_token")
+    @patch("frappe_whatsapp.frappe_whatsapp.doctype.whatsapp_templates.whatsapp_templates.make_request")
+    def test_fetch_preserves_mpm_send_config(self, mock_request, mock_get_password):
+        """Finding 3: fetch() rebuilds buttons from Meta, which does not store the
+        MPM/Catalog send-time fields — they must survive the delete+rebuild, else the
+        next save fails validation and sends omit the product action."""
+        from frappe_whatsapp.frappe_whatsapp.doctype.whatsapp_templates.whatsapp_templates import fetch
+        tmpl = self._make_template_without_hooks(
+            template_name="test_tmpl_fetch_mpm", template="Hello", category="MARKETING",
+        )
+        frappe.get_doc({
+            "doctype": "WhatsApp Button", "parent": tmpl.name,
+            "parenttype": "WhatsApp Templates", "parentfield": "buttons", "idx": 1,
+            "button_type": "Multi-Product Message", "button_label": "View",
+            "product_ids": "SKU1,SKU2", "thumbnail_product_retailer_id": "SKU1", "mpm_header": "Picks",
+        }).db_insert()
+        frappe.db.commit()  # nosemgrep: frappe-manual-commit -- fixture must be visible to fetch()
+
+        meta_tmpl = {
+            "name": "test_tmpl_fetch_mpm", "status": "APPROVED", "language": "en",
+            "category": "MARKETING", "id": tmpl.id,
+            "components": [
+                {"type": "BODY", "text": "Hello"},
+                {"type": "BUTTONS", "buttons": [{"type": "MPM", "text": "View"}]},
+            ],
+        }
+        self._serve_meta_pages(mock_request, {
+            self._templates_url("Test WA Tmpl Account"): {"data": [meta_tmpl]},
+        })
+        fetch()
+
+        rows = frappe.get_all(
+            "WhatsApp Button", filters={"parent": tmpl.name},
+            fields=["button_type", "product_ids", "thumbnail_product_retailer_id", "mpm_header"],
+        )
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0].button_type, "Multi-Product Message")
+        self.assertEqual(rows[0].product_ids, "SKU1,SKU2")
+        self.assertEqual(rows[0].thumbnail_product_retailer_id, "SKU1")
+        self.assertEqual(rows[0].mpm_header, "Picks")
+
     def test_meta_edit_status_by_status(self):
         """Rejected and paused are unlimited; statuses other than approved show the review note."""
         doc = self._make_template_without_hooks(template_name="test_tmpl_edit_status")

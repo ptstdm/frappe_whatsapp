@@ -318,6 +318,26 @@ class TestWhatsAppNotification(IntegrationTestCase):
         self.assertNotIn("flow_action_data", btn["parameters"][0]["action"])
 
     @patch("frappe_whatsapp.frappe_whatsapp.doctype.whatsapp_notification.whatsapp_notification.make_post_request")
+    def test_notification_records_action_only_send(self, mock_post):
+        """An action-only (MPM) notification must still save the WhatsApp Message log.
+        Recording read param['text'] from a fixed button position, so the action
+        parameter raised KeyError after the send — logging a failure and saving no
+        message even though Meta accepted it (Finding 1)."""
+        self._prep_meta(mock_post, "wamid.notif_rec")
+        tmpl = self._make_template_with_buttons("test_notif_rec", [{
+            "button_type": "Multi-Product Message", "button_label": "View",
+            "thumbnail_product_retailer_id": "SKU1", "product_ids": "SKU1,SKU2", "mpm_header": "Picks",
+        }])
+        doc = self._make_notification(notification_name="Test Notif Rec", template=tmpl)
+        user = frappe.get_doc("User", "Administrator")
+        user.mobile_no = "919900112233"
+        doc.send_template_message(user)
+        self.assertTrue(
+            frappe.db.exists("WhatsApp Message", {"message_id": "wamid.notif_rec"}),
+            "action-only notification should record a WhatsApp Message, not a failure",
+        )
+
+    @patch("frappe_whatsapp.frappe_whatsapp.doctype.whatsapp_notification.whatsapp_notification.make_post_request")
     def test_send_template_message_with_condition(self, mock_post):
         """Test that condition evaluation works."""
         mock_post.return_value = {

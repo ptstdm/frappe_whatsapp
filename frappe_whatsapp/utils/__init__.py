@@ -204,13 +204,17 @@ def build_mpm_action(thumbnail_product_retailer_id, product_ids, header=None):
     Returns ``None`` when there is nothing to send.
     """
     ids = list(dict.fromkeys([p.strip() for p in (product_ids or "").split(",") if p.strip()]))[:30]
+    # Trim to match validate_buttons(), which checks the stripped thumbnail against
+    # the (stripped) product IDs and measures the stripped heading. Sending the raw
+    # strings would let a trailing space turn a validated ID into an unknown one.
+    thumbnail_product_retailer_id = (thumbnail_product_retailer_id or "").strip()
     if not thumbnail_product_retailer_id or not ids:
         return None
     return {
         "thumbnail_product_retailer_id": thumbnail_product_retailer_id,
         "sections": [
             {
-                "title": header or "Our Products",
+                "title": (header or "").strip() or "Our Products",
                 "product_items": [{"product_retailer_id": pid} for pid in ids],
             }
         ],
