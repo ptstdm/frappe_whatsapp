@@ -503,21 +503,85 @@ class WhatsAppTemplates(Document):
         }
 
     def on_trash(self):
+        # Bulk WhatsApp Message is NOT pure history: a non-Completed campaign still
+        # needs this template (the scheduler/retry copies it into new messages), so
+        # block the delete for those. A Completed campaign is history — unlink it so it
+        # doesn't block; the per-recipient WhatsApp Message rows keep the template.
+        # (Bulk is deliberately NOT in ignore_links_on_delete, which is global and
+        # would also let Recipient List / Account be deleted out from under a campaign.)
+        bulk = frappe.get_all(
+            "Bulk WhatsApp Message", filters={"template": self.name}, fields=["name", "status"]
+        )
+        active = [b.name for b in bulk if b.status != "Completed"]
+        if active:
+            frappe.throw(
+                _(
+                    "Cannot delete: {0} Bulk WhatsApp Message campaign(s) still use this "
+                    "template: {1}. Complete or delete them first."
+                ).format(len(active), ", ".join(active))
+            )
+        for b in bulk:  # only Completed remain here
+            frappe.db.set_value("Bulk WhatsApp Message", b.name, "template", "")
+
+        # Disable + unlink any WhatsApp Notification using this template before the
+        # framework's link check runs, so the delete isn't blocked and someone must
+        # pick a new template. `template` is mandatory on Notification, so clear it
+        # via db.set_value (bypasses the reqd validation). These writes are in the
+        # delete transaction, so a Meta failure in after_delete rolls them back too.
+        notifs = frappe.get_all(
+            "WhatsApp Notification", filters={"template": self.name}, pluck="name"
+        )
+        for n in notifs:
+            frappe.db.set_value("WhatsApp Notification", n, {"disabled": 1, "template": ""})
+        if notifs:
+            frappe.msgprint(
+                _(
+                    "Disabled {0} WhatsApp Notification(s) that used this template: {1}. "
+                    "Pick a new template for them."
+                ).format(len(notifs), ", ".join(notifs)),
+                alert=True,
+            )
+
+    def after_delete(self):
+        # Delete on Meta here, not in on_trash: after_delete runs after the row is
+        # removed, so a frappe.throw rolls back the Frappe delete in the same
+        # transaction — the two sides never diverge. Nothing to do on Meta when the
+        # template was never created there (empty name/id) -> Frappe-only delete.
+        if not self.actual_name or not self.id:
+            frappe.msgprint(
+                _("Template {0} had no Meta name/id; removed in Frappe only.").format(self.name),
+                alert=True,
+            )
+            return
+
         self.get_settings()
-        url = f"{self._url}/{self._version}/{self._business_id}/message_templates?name={self.actual_name}"
+        # name + hsm_id deletes ONLY this language; name alone deletes every language.
+        url = (
+            f"{self._url}/{self._version}/{self._business_id}"
+            f"/message_templates?name={self.actual_name}&hsm_id={self.id}"
+        )
         try:
             make_request("DELETE", url, headers=self._headers)
-        except Exception:
-            res = frappe.flags.integration_request.json().get("error", {})
-            if res.get("error_user_title") == "Message Template Not Found":
+        except Exception as exc:
+            req = frappe.flags.integration_request
+            err = {}
+            # Only an HTTPError from THIS call carries a fresh response on the flag; a
+            # connection/timeout leaves a stale value from an earlier call, so never
+            # read it for the not-found shortcut — it must reach _raise_meta_error.
+            if isinstance(exc, HTTPError) and req is not None:
+                try:
+                    err = (req.json() or {}).get("error", {})
+                except Exception:
+                    err = {}
+            # Already gone on Meta -> keep the Frappe delete (don't roll back).
+            if err.get("error_user_title") == "Message Template Not Found":
                 frappe.msgprint(
-                    "Deleted locally", res.get("error_user_title", "Error"), alert=True
+                    _("Template was already removed on Meta; deleted in Frappe."), alert=True
                 )
-            else:
-                frappe.throw(
-                    msg=res.get("error_user_msg"),
-                    title=res.get("error_user_title", "Error"),
-                )
+                return
+            # Real error / unreachable -> raise, rolling back the row delete and the
+            # notification writes made in on_trash.
+            self._raise_meta_error(exc)
 
     def get_header(self):
         """Get header format."""

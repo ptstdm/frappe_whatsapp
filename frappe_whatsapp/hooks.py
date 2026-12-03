@@ -230,3 +230,12 @@ doc_events = {
         "on_update_after_submit": "frappe_whatsapp.utils.run_server_script_for_doc_event"
     }
 }
+
+# WhatsApp Message is a per-message log: it keeps its `template` as history and must
+# never block a template delete (idiomatic Frappe, like Communication/Comment).
+# NOTE: this hook is global (applies to every delete), which is why only the pure-log
+# WhatsApp Message is listed. Bulk WhatsApp Message is NOT here — a Bulk campaign is an
+# operational record (and links a Recipient List / Account), so it is handled per-case
+# in WhatsAppTemplates.on_trash (active campaigns block; Completed ones are unlinked).
+# WhatsApp Notification is likewise handled there (disabled + unlinked).
+ignore_links_on_delete = ["WhatsApp Message"]
