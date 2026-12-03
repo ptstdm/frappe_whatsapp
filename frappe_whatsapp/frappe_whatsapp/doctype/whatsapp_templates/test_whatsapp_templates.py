@@ -92,6 +92,7 @@ class TestWhatsAppTemplates(IntegrationTestCase):
         # too so they don't leak past the tearDown commit.
         frappe.db.delete("WhatsApp Message", {"template": ["like", "test_tmpl_%"]})
         frappe.db.delete("WhatsApp Notification", {"notification_name": ["like", "Test Notif Del%"]})
+        frappe.db.delete("Bulk WhatsApp Message", {"name": ["like", "BULK-WA-TEST-%"]})
         frappe.db.commit()  # nosemgrep: frappe-manual-commit -- test fixture must be visible to later queries
 
     def _add_meta_edits(self, doc, *hours_ago, status="APPROVED"):
@@ -468,6 +469,55 @@ class TestWhatsAppTemplates(IntegrationTestCase):
         doc = self._make_deletable_template("test_tmpl_del_gone", template_id="meta_del_gone")
         doc.delete()
         self.assertFalse(frappe.db.exists("WhatsApp Templates", doc.name))
+
+    def _make_bulk_campaign(self, template_full_name, status):
+        """db_insert a Bulk WhatsApp Message referencing the template (no hooks)."""
+        name = f"BULK-WA-TEST-{frappe.generate_hash(length=6)}"
+        frappe.get_doc({
+            "doctype": "Bulk WhatsApp Message", "name": name,
+            "whatsapp_account": "Test WA Tmpl Account", "use_template": 1,
+            "template": template_full_name, "status": status,
+        }).db_insert()
+        return name
+
+    @patch("frappe_whatsapp.frappe_whatsapp.doctype.whatsapp_templates.whatsapp_templates.make_request")
+    def test_delete_blocked_by_active_bulk_campaign(self, mock_request):
+        """An active (non-Completed) Bulk campaign still needs the template, so the
+        delete is blocked and nothing is removed on either side (Finding 4)."""
+        doc = self._make_deletable_template("test_tmpl_del_bulk_act", template_id="meta_bulk_act")
+        self._make_bulk_campaign(doc.name, "Queued")
+        with self.assertRaises(frappe.ValidationError):
+            doc.delete()
+        self.assertTrue(frappe.db.exists("WhatsApp Templates", doc.name))
+        mock_request.assert_not_called()  # blocked before any Meta call
+
+    @patch("frappe_whatsapp.frappe_whatsapp.doctype.whatsapp_templates.whatsapp_templates.make_request")
+    def test_delete_unlinks_completed_bulk_campaign(self, mock_request):
+        """A Completed Bulk campaign is history: it is unlinked and the delete proceeds
+        (the per-recipient messages keep the template)."""
+        mock_request.return_value = {}
+        doc = self._make_deletable_template("test_tmpl_del_bulk_done", template_id="meta_bulk_done")
+        bulk_name = self._make_bulk_campaign(doc.name, "Completed")
+        doc.delete()
+        self.assertFalse(frappe.db.exists("WhatsApp Templates", doc.name))
+        self.assertFalse(frappe.db.get_value("Bulk WhatsApp Message", bulk_name, "template"))
+        self.assertTrue(mock_request.called)
+
+    @patch("frappe_whatsapp.frappe_whatsapp.doctype.whatsapp_templates.whatsapp_templates.make_request")
+    def test_delete_unreachable_with_stale_notfound_flag_still_raises(self, mock_request):
+        """A connection error must not be read as 'already gone' just because an earlier
+        call left a not-found response on frappe.flags.integration_request (Finding 3)."""
+        mock_request.side_effect = RequestsConnectionError("connection refused")
+        frappe.flags.integration_request = MagicMock()  # stale, from a previous call
+        frappe.flags.integration_request.json.return_value = {
+            "error": {"error_user_title": "Message Template Not Found"}
+        }
+        doc = self._make_deletable_template("test_tmpl_del_stale", template_id="meta_del_stale")
+        frappe.db.savepoint("pre_delete")
+        with self.assertRaises(frappe.ValidationError):
+            doc.delete()
+        frappe.db.rollback(save_point="pre_delete")
+        self.assertTrue(frappe.db.exists("WhatsApp Templates", doc.name))
 
     @patch("frappe.model.document.Document.get_password", return_value="mock_token")
     @patch("frappe_whatsapp.frappe_whatsapp.doctype.whatsapp_templates.whatsapp_templates.make_request")

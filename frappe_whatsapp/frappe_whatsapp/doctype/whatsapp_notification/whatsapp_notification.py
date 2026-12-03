@@ -112,6 +112,11 @@ class WhatsAppNotification(Document):
         Chunk-worker entry point: when enqueued, `items` is the chunk of contacts and
         `template` is re-fetched here; called directly it falls back to `_contact_list`.
         """
+        # A chunk may already be on the queue when the notification is disabled or its
+        # template deleted (which clears this reference); exit instead of looking up a
+        # blank/missing template and crashing.
+        if self.disabled or not self.template:
+            return
         if template is None:
             template = frappe.db.get_value(
                 "WhatsApp Templates", self.template, fieldname="*"
@@ -137,6 +142,10 @@ class WhatsAppNotification(Document):
         Chunk-worker entry point: when enqueued, `items` is the chunk and `template` is
         re-fetched here; called directly it falls back to `_data_list`.
         """
+        # See send_simple_template: bail if the notification was disabled / unlinked
+        # after this chunk was enqueued.
+        if self.disabled or not self.template:
+            return
         if template is None:
             template = frappe.db.get_value(
                 "WhatsApp Templates", self.template, fieldname="*"

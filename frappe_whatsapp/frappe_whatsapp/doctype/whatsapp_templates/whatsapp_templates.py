@@ -503,6 +503,26 @@ class WhatsAppTemplates(Document):
         }
 
     def on_trash(self):
+        # Bulk WhatsApp Message is NOT pure history: a non-Completed campaign still
+        # needs this template (the scheduler/retry copies it into new messages), so
+        # block the delete for those. A Completed campaign is history — unlink it so it
+        # doesn't block; the per-recipient WhatsApp Message rows keep the template.
+        # (Bulk is deliberately NOT in ignore_links_on_delete, which is global and
+        # would also let Recipient List / Account be deleted out from under a campaign.)
+        bulk = frappe.get_all(
+            "Bulk WhatsApp Message", filters={"template": self.name}, fields=["name", "status"]
+        )
+        active = [b.name for b in bulk if b.status != "Completed"]
+        if active:
+            frappe.throw(
+                _(
+                    "Cannot delete: {0} Bulk WhatsApp Message campaign(s) still use this "
+                    "template: {1}. Complete or delete them first."
+                ).format(len(active), ", ".join(active))
+            )
+        for b in bulk:  # only Completed remain here
+            frappe.db.set_value("Bulk WhatsApp Message", b.name, "template", "")
+
         # Disable + unlink any WhatsApp Notification using this template before the
         # framework's link check runs, so the delete isn't blocked and someone must
         # pick a new template. `template` is mandatory on Notification, so clear it
@@ -545,7 +565,10 @@ class WhatsAppTemplates(Document):
         except Exception as exc:
             req = frappe.flags.integration_request
             err = {}
-            if req is not None:
+            # Only an HTTPError from THIS call carries a fresh response on the flag; a
+            # connection/timeout leaves a stale value from an earlier call, so never
+            # read it for the not-found shortcut — it must reach _raise_meta_error.
+            if isinstance(exc, HTTPError) and req is not None:
                 try:
                     err = (req.json() or {}).get("error", {})
                 except Exception:
