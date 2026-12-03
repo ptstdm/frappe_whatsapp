@@ -230,3 +230,9 @@ doc_events = {
         "on_update_after_submit": "frappe_whatsapp.utils.run_server_script_for_doc_event"
     }
 }
+
+# Message/log records keep their `template` value as history and must never block a
+# template delete (idiomatic Frappe, like Communication/Comment). WhatsApp Notification
+# is handled explicitly in WhatsAppTemplates.on_trash (disabled + unlinked), so it is
+# not listed here.
+ignore_links_on_delete = ["WhatsApp Message", "Bulk WhatsApp Message"]

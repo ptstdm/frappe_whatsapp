@@ -6,6 +6,7 @@ from unittest.mock import patch, MagicMock
 
 import frappe
 import pytz
+from requests.exceptions import ConnectionError as RequestsConnectionError, HTTPError
 from frappe.utils import (
     add_days,
     add_to_date,
@@ -87,6 +88,10 @@ class TestWhatsAppTemplates(IntegrationTestCase):
         frappe.db.delete("WhatsApp Button", {"parent": ["like", "test_tmpl_%"]})
         frappe.db.delete("WhatsApp Button", {"parent": ["like", "test_msg_template%"]})
         frappe.db.delete("WhatsApp Template Edit Timeline", {"parent": ["like", "test_tmpl_%"]})
+        # Delete-template tests link messages/notifications to the template; clean them
+        # too so they don't leak past the tearDown commit.
+        frappe.db.delete("WhatsApp Message", {"template": ["like", "test_tmpl_%"]})
+        frappe.db.delete("WhatsApp Notification", {"notification_name": ["like", "Test Notif Del%"]})
         frappe.db.commit()  # nosemgrep: frappe-manual-commit -- test fixture must be visible to later queries
 
     def _add_meta_edits(self, doc, *hours_ago, status="APPROVED"):
@@ -343,6 +348,126 @@ class TestWhatsAppTemplates(IntegrationTestCase):
         delete_call = mock_request.call_args
         self.assertEqual(delete_call[0][0], "DELETE")
         self.assertIn("message_templates", delete_call[0][1])
+
+    # --- SR: deleting a template must remove it on Meta AND in Frappe ---
+    def _make_deletable_template(self, name, status="APPROVED", actual_name=None, template_id="x"):
+        """db_insert a template (no Meta call, no hooks, no commit) for delete tests."""
+        doc = frappe.get_doc({
+            "doctype": "WhatsApp Templates", "template_name": name,
+            "actual_name": name if actual_name is None else actual_name,
+            "template": "Delete me", "category": "MARKETING",
+            "language": frappe.db.get_value("Language", {"language_code": "en"}) or "en",
+            "language_code": "en", "whatsapp_account": "Test WA Tmpl Account",
+            "status": status, "id": template_id, "name": f"{name}-en",
+        })
+        doc.db_insert()
+        return doc
+
+    def _link_message_and_notification(self, template_full_name):
+        """A WhatsApp Message (history) + a WhatsApp Notification referencing the
+        template, inserted without hooks (no send / no validate / no commit)."""
+        msg = frappe.get_doc({
+            "doctype": "WhatsApp Message", "type": "Incoming", "from": "919900000001",
+            "message": "history", "content_type": "text",
+            "template": template_full_name, "whatsapp_account": "Test WA Tmpl Account",
+        })
+        msg.name = frappe.generate_hash(length=10)
+        msg.db_insert()
+        notif_name = f"Test Notif Del {frappe.generate_hash(length=6)}"
+        notif = frappe.get_doc({
+            "doctype": "WhatsApp Notification", "notification_name": notif_name,
+            "notification_type": "DocType Event", "reference_doctype": "ToDo",
+            "template": template_full_name, "disabled": 0, "name": notif_name,
+        })
+        notif.db_insert()
+        return msg.name, notif_name
+
+    @patch("frappe_whatsapp.frappe_whatsapp.doctype.whatsapp_templates.whatsapp_templates.make_request")
+    def test_delete_used_template_removes_both_sides(self, mock_request):
+        """Case 1: a linked template deletes from Frappe + Meta; the message survives
+        as history and the notification is disabled + unlinked (so it can't block)."""
+        mock_request.return_value = {}
+        doc = self._make_deletable_template("test_tmpl_del_used", template_id="meta_del_used")
+        msg_name, notif_name = self._link_message_and_notification(doc.name)
+        doc.delete()
+        self.assertFalse(frappe.db.exists("WhatsApp Templates", doc.name))
+        self.assertTrue(frappe.db.exists("WhatsApp Message", msg_name))  # history kept
+        self.assertEqual(frappe.db.get_value("WhatsApp Notification", notif_name, "disabled"), 1)
+        self.assertFalse(frappe.db.get_value("WhatsApp Notification", notif_name, "template"))
+        self.assertEqual(mock_request.call_count, 1)
+        self.assertEqual(mock_request.call_args[0][0], "DELETE")
+
+    @patch("frappe_whatsapp.frappe_whatsapp.doctype.whatsapp_templates.whatsapp_templates.make_request")
+    def test_delete_rejected_template(self, mock_request):
+        """Case 2: a REJECTED template deletes cleanly and still calls Meta."""
+        mock_request.return_value = {}
+        doc = self._make_deletable_template("test_tmpl_del_rej", status="REJECTED", template_id="meta_del_rej")
+        doc.delete()
+        self.assertFalse(frappe.db.exists("WhatsApp Templates", doc.name))
+        self.assertTrue(mock_request.called)
+
+    @patch("frappe_whatsapp.frappe_whatsapp.doctype.whatsapp_templates.whatsapp_templates.make_request")
+    def test_delete_meta_error_rolls_back(self, mock_request):
+        """Case 3: a real Meta error surfaces its message and leaves BOTH sides intact
+        (after_delete raises, so the row delete + notification writes roll back)."""
+        mock_request.side_effect = HTTPError("400 Client Error")
+        frappe.flags.integration_request = MagicMock()
+        frappe.flags.integration_request.json.return_value = {
+            "error": {"error_user_msg": "Template is in use", "error_user_title": "Cannot delete"}
+        }
+        doc = self._make_deletable_template("test_tmpl_del_err", template_id="meta_del_err")
+        msg_name, notif_name = self._link_message_and_notification(doc.name)
+        frappe.db.savepoint("pre_delete")
+        with self.assertRaises(frappe.ValidationError):
+            doc.delete()
+        frappe.db.rollback(save_point="pre_delete")  # what the request middleware does on the raise
+        self.assertTrue(frappe.db.exists("WhatsApp Templates", doc.name))
+        self.assertEqual(frappe.db.get_value("WhatsApp Notification", notif_name, "disabled"), 0)
+        self.assertEqual(frappe.db.get_value("WhatsApp Notification", notif_name, "template"), doc.name)
+
+    @patch("frappe_whatsapp.frappe_whatsapp.doctype.whatsapp_templates.whatsapp_templates.make_request")
+    def test_delete_meta_unreachable_rolls_back(self, mock_request):
+        """Case 4: Meta unreachable shows a readable message (no NoneType crash) and
+        leaves the template in place."""
+        mock_request.side_effect = RequestsConnectionError("connection refused")
+        frappe.flags.integration_request = None
+        doc = self._make_deletable_template("test_tmpl_del_net", template_id="meta_del_net")
+        frappe.db.savepoint("pre_delete")
+        with self.assertRaises(frappe.ValidationError):
+            doc.delete()
+        frappe.db.rollback(save_point="pre_delete")
+        self.assertTrue(frappe.db.exists("WhatsApp Templates", doc.name))
+
+    @patch("frappe_whatsapp.frappe_whatsapp.doctype.whatsapp_templates.whatsapp_templates.make_request")
+    def test_delete_template_without_meta_name(self, mock_request):
+        """Case 5: a template never created on Meta (no actual_name/id) is removed in
+        Frappe only, with no Meta call."""
+        doc = self._make_deletable_template("test_tmpl_del_local", actual_name="", template_id="")
+        doc.delete()
+        self.assertFalse(frappe.db.exists("WhatsApp Templates", doc.name))
+        mock_request.assert_not_called()
+
+    @patch("frappe_whatsapp.frappe_whatsapp.doctype.whatsapp_templates.whatsapp_templates.make_request")
+    def test_delete_scopes_to_single_language(self, mock_request):
+        """Case 6: the DELETE targets one language (name + hsm_id), never all of them."""
+        mock_request.return_value = {}
+        doc = self._make_deletable_template("test_tmpl_del_lang", template_id="meta_del_lang")
+        doc.delete()
+        url = mock_request.call_args[0][1]
+        self.assertIn("name=test_tmpl_del_lang", url)
+        self.assertIn("hsm_id=meta_del_lang", url)
+
+    @patch("frappe_whatsapp.frappe_whatsapp.doctype.whatsapp_templates.whatsapp_templates.make_request")
+    def test_delete_already_gone_on_meta_keeps_frappe_delete(self, mock_request):
+        """Not-found on Meta is not an error: finish the Frappe delete."""
+        mock_request.side_effect = HTTPError("404")
+        frappe.flags.integration_request = MagicMock()
+        frappe.flags.integration_request.json.return_value = {
+            "error": {"error_user_title": "Message Template Not Found"}
+        }
+        doc = self._make_deletable_template("test_tmpl_del_gone", template_id="meta_del_gone")
+        doc.delete()
+        self.assertFalse(frappe.db.exists("WhatsApp Templates", doc.name))
 
     @patch("frappe.model.document.Document.get_password", return_value="mock_token")
     @patch("frappe_whatsapp.frappe_whatsapp.doctype.whatsapp_templates.whatsapp_templates.make_request")
