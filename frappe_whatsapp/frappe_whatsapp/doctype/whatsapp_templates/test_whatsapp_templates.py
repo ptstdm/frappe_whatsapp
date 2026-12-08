@@ -63,7 +63,7 @@ class TestWhatsAppTemplates(IntegrationTestCase):
                 "webhook_verify_token": "tmpl_test_verify_token_2",
             })
             account.insert(ignore_permissions=True)
-            frappe.db.commit()  # nosemgrep: frappe-manual-commit -- test fixture must be visible to later queries
+            frappe.db.commit()  
 
     def setUp(self):
         # Set password within each test's transaction scope
@@ -79,27 +79,21 @@ class TestWhatsAppTemplates(IntegrationTestCase):
     def tearDown(self):
         # Reset the request-scoped flag set by the Meta error-surfacing tests.
         frappe.flags.integration_request = None
-        # Use SQL-level delete to avoid triggering on_trash (which calls get_settings)
         frappe.db.delete("WhatsApp Templates", {"template_name": ["like", "test_tmpl_%"]})
         frappe.db.delete("WhatsApp Templates", {"template_name": ["like", "test_msg_template%"]})
-        # Also delete child button rows: deleting the parent above does not cascade,
-        # so without this they linger as orphans and get re-loaded when a later test
-        # recreates a template with the same (reused) name.
         frappe.db.delete("WhatsApp Button", {"parent": ["like", "test_tmpl_%"]})
         frappe.db.delete("WhatsApp Button", {"parent": ["like", "test_msg_template%"]})
         frappe.db.delete("WhatsApp Template Edit Timeline", {"parent": ["like", "test_tmpl_%"]})
-        # Delete-template tests link messages/notifications to the template; clean them
-        # too so they don't leak past the tearDown commit.
         frappe.db.delete("WhatsApp Message", {"template": ["like", "test_tmpl_%"]})
         frappe.db.delete("WhatsApp Notification", {"notification_name": ["like", "Test Notif Del%"]})
         frappe.db.delete("Bulk WhatsApp Message", {"name": ["like", "BULK-WA-TEST-%"]})
-        frappe.db.commit()  # nosemgrep: frappe-manual-commit -- test fixture must be visible to later queries
+        frappe.db.commit()  
 
     def _add_meta_edits(self, doc, *hours_ago, status="APPROVED"):
         """Insert Meta edit history rows directly in DB."""
         for hours in hours_ago:
             doc.append("meta_edits", {"edited_on": add_to_date(now_datetime(), hours=-hours), "status": status}).db_insert()
-        frappe.db.commit()  # nosemgrep: frappe-manual-commit -- test fixture must be visible to later queries
+        frappe.db.commit()  
         return frappe.get_doc("WhatsApp Templates", doc.name)
 
     def _make_template_without_hooks(self, **kwargs):
@@ -123,7 +117,7 @@ class TestWhatsAppTemplates(IntegrationTestCase):
             "sample_values": kwargs.get("sample_values", ""),
         })
         doc.db_insert()
-        frappe.db.commit()  # nosemgrep: frappe-manual-commit -- test fixture must be visible to later queries
+        frappe.db.commit()  
         return frappe.get_doc("WhatsApp Templates", doc.name)
 
     def test_template_autoname(self):
@@ -350,7 +344,6 @@ class TestWhatsAppTemplates(IntegrationTestCase):
         self.assertEqual(delete_call[0][0], "DELETE")
         self.assertIn("message_templates", delete_call[0][1])
 
-    # --- SR: deleting a template must remove it on Meta AND in Frappe ---
     def _make_deletable_template(self, name, status="APPROVED", actual_name=None, template_id="x"):
         """db_insert a template (no Meta call, no hooks, no commit) for delete tests."""
         doc = frappe.get_doc({

@@ -503,10 +503,7 @@ class WhatsAppTemplates(Document):
         }
 
     def on_trash(self):
-        # Block the delete if any Bulk campaign still has work to do with this template.
-        # "Completed" is not conclusive — create_single_message() can flip status to
-        # Completed after a recipient's message insert fails, and retry_failed() would
-        # recreate that missing recipient from the template. Gate on actual work remaining.
+        """Block delete if any Bulk WhatsApp Message or WhatsApp Notification is still using this template."""
         bulk = frappe.get_all(
             "Bulk WhatsApp Message",
             filters={"template": self.name},
@@ -527,25 +524,12 @@ class WhatsAppTemplates(Document):
                     "template: {1}. Complete or delete them first."
                 ).format(len(blocking), ", ".join(blocking))
             )
-        # Fully-dispatched campaigns keep their `template` reference as an audit trail
-        # (the reference becomes a dangling link, same as WhatsApp Message history).
-        # Bulk WhatsApp Message is in ignore_links_on_delete so it won't block the delete.
-
-        # Disable any WhatsApp Notification using this template so it won't fire after
-        # the template is gone. Keep the `template` reference intact as a history pointer
-        # (also a dangling link; in ignore_links_on_delete so it doesn't block the delete).
-        # These writes are in the delete transaction — a Meta failure in after_delete rolls
-        # them back too.
         notifs = frappe.get_all(
             "WhatsApp Notification", filters={"template": self.name}, pluck="name"
         )
         for n in notifs:
             frappe.db.set_value("WhatsApp Notification", n, "disabled", 1)
         if notifs:
-            # Stash the notice instead of showing it now: after_delete may still roll the
-            # whole delete back (Meta error), and it emits its own Meta-status notice — we
-            # want a single combined popup, flushed only on a real success. (The same doc
-            # instance runs on_trash then after_delete, so self.flags carries over.)
             self.flags.delete_notices = [
                 _(
                     "Disabled {0} WhatsApp Notification(s) that used this template: {1}. "
@@ -563,10 +547,6 @@ class WhatsAppTemplates(Document):
             frappe.msgprint("<br><br>".join(notices), alert=True)
 
     def after_delete(self):
-        # Delete on Meta here, not in on_trash: after_delete runs after the row is
-        # removed, so a frappe.throw rolls back the Frappe delete in the same
-        # transaction — the two sides never diverge. Nothing to do on Meta when the
-        # template was never created there (empty name/id) -> Frappe-only delete.
         if not self.actual_name or not self.id:
             self._flush_delete_notices(
                 _("Template {0} had no Meta name/id; removed in Frappe only.").format(self.name)
@@ -574,7 +554,6 @@ class WhatsAppTemplates(Document):
             return
 
         self.get_settings()
-        # name + hsm_id deletes ONLY this language; name alone deletes every language.
         url = (
             f"{self._url}/{self._version}/{self._business_id}"
             f"/message_templates?name={self.actual_name}&hsm_id={self.id}"
@@ -584,25 +563,18 @@ class WhatsAppTemplates(Document):
         except Exception as exc:
             req = frappe.flags.integration_request
             err = {}
-            # Only an HTTPError from THIS call carries a fresh response on the flag; a
-            # connection/timeout leaves a stale value from an earlier call, so never
-            # read it for the not-found shortcut — it must reach _raise_meta_error.
             if isinstance(exc, HTTPError) and req is not None:
                 try:
                     err = (req.json() or {}).get("error", {})
                 except Exception:
                     err = {}
-            # Already gone on Meta -> keep the Frappe delete (don't roll back).
             if err.get("error_user_title") == "Message Template Not Found":
                 self._flush_delete_notices(
                     _("Template was already removed on Meta; deleted in Frappe.")
                 )
                 return
-            # Real error / unreachable -> raise, rolling back the row delete and the
-            # notification writes made in on_trash (so no notice is shown).
             self._raise_meta_error(exc)
         else:
-            # Clean delete on both sides -> show the notification notice (if any).
             self._flush_delete_notices()
 
     def get_header(self):

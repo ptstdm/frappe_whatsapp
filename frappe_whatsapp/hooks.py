@@ -231,10 +231,4 @@ doc_events = {
     }
 }
 
-# All three keep their `template` reference as an audit trail — no code reads those
-# fields in a way that could crash after the template is deleted. Active Bulk campaigns
-# are explicitly blocked in WhatsAppTemplates.on_trash (throws before this hook runs),
-# so the hook never silently unblocks a live campaign; completed ones simply carry a
-# dangling link as history. Notifications are disabled in on_trash so they won't fire;
-# they also keep the reference so the admin can see which template needs replacing.
 ignore_links_on_delete = ["WhatsApp Message", "Bulk WhatsApp Message", "WhatsApp Notification"]

@@ -15,8 +15,6 @@ from frappe.utils.safe_exec import get_safe_globals, safe_exec
 from frappe_whatsapp.utils import get_whatsapp_account
 
 
-# Scheduled sends fan out onto the long queue in chunks so a single large notification
-# can't pin one worker with serial Meta calls (and the scheduler tick returns at once).
 NOTIFICATION_SEND_QUEUE = "long"
 NOTIFICATION_CHUNK_SIZE = 50
 NOTIFICATION_CHUNK_TIMEOUT = 1500
@@ -59,12 +57,9 @@ class WhatsAppNotification(Document):
 
     def send_scheduled_message(self) -> dict:
         """Specific to API endpoint Server Scripts."""
-        # The condition is an admin-authored script; it evaluates with doc=self (this
-        # notification) and is expected to populate _contact_list / _data_list. If it raises
-        # (e.g. a mis-authored condition that references reference-doc fields), log it and
         # bail for this notification only — don't crash the enqueued job / re-fail every tick.
         try:
-            safe_exec(  # nosemgrep: frappe-codeinjection-eval -- safe_exec is Frappe's sandboxed eval; condition is admin-write-gated
+            safe_exec( 
                 self.condition, get_safe_globals(), dict(doc=self)
             )
         except Exception:
@@ -112,8 +107,6 @@ class WhatsAppNotification(Document):
         Chunk-worker entry point: when enqueued, `items` is the chunk of contacts and
         `template` is re-fetched here; called directly it falls back to `_contact_list`.
         """
-        # A chunk may already be queued when the notification is disabled after enqueue;
-        # exit instead of sending to a disabled notification or looking up a blank template.
         if self.disabled or not self.template:
             return
         if template is None:
@@ -141,7 +134,6 @@ class WhatsAppNotification(Document):
         Chunk-worker entry point: when enqueued, `items` is the chunk and `template` is
         re-fetched here; called directly it falls back to `_data_list`.
         """
-        # Same guard as send_simple_template: exit if disabled after the chunk was enqueued.
         if self.disabled or not self.template:
             return
         if template is None:
