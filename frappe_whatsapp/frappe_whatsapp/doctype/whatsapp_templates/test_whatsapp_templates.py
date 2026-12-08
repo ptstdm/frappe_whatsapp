@@ -385,8 +385,9 @@ class TestWhatsAppTemplates(IntegrationTestCase):
 
     @patch("frappe_whatsapp.frappe_whatsapp.doctype.whatsapp_templates.whatsapp_templates.make_request")
     def test_delete_used_template_removes_both_sides(self, mock_request):
-        """Case 1: a linked template deletes from Frappe + Meta; the message survives
-        as history and the notification is disabled + unlinked (so it can't block)."""
+        """Case 1: a linked template deletes from Frappe + Meta; the message and
+        notification keep their `template` reference as an audit trail (dangling link),
+        and the notification is disabled so it won't fire."""
         mock_request.return_value = {}
         doc = self._make_deletable_template("test_tmpl_del_used", template_id="meta_del_used")
         msg_name, notif_name = self._link_message_and_notification(doc.name)
@@ -394,7 +395,8 @@ class TestWhatsAppTemplates(IntegrationTestCase):
         self.assertFalse(frappe.db.exists("WhatsApp Templates", doc.name))
         self.assertTrue(frappe.db.exists("WhatsApp Message", msg_name))  # history kept
         self.assertEqual(frappe.db.get_value("WhatsApp Notification", notif_name, "disabled"), 1)
-        self.assertFalse(frappe.db.get_value("WhatsApp Notification", notif_name, "template"))
+        # template reference preserved as audit trail (not cleared)
+        self.assertEqual(frappe.db.get_value("WhatsApp Notification", notif_name, "template"), doc.name)
         self.assertEqual(mock_request.call_count, 1)
         self.assertEqual(mock_request.call_args[0][0], "DELETE")
 
@@ -504,15 +506,16 @@ class TestWhatsAppTemplates(IntegrationTestCase):
 
     @patch("frappe_whatsapp.frappe_whatsapp.doctype.whatsapp_templates.whatsapp_templates.make_request")
     def test_delete_unlinks_completed_bulk_campaign(self, mock_request):
-        """A fully-dispatched Completed Bulk campaign is history: it is unlinked and the
-        delete proceeds (the per-recipient messages keep the template)."""
+        """A fully-dispatched Completed Bulk campaign is history: the delete proceeds
+        and the campaign keeps its `template` reference as an audit trail."""
         mock_request.return_value = {}
         doc = self._make_deletable_template("test_tmpl_del_bulk_done", template_id="meta_bulk_done")
         bulk_name = self._make_bulk_campaign(doc.name, "Completed", recipient_count=1)
         self._dispatch_bulk_message(bulk_name, doc.name)  # all recipients dispatched
         doc.delete()
         self.assertFalse(frappe.db.exists("WhatsApp Templates", doc.name))
-        self.assertFalse(frappe.db.get_value("Bulk WhatsApp Message", bulk_name, "template"))
+        # template reference preserved as audit trail (not cleared)
+        self.assertEqual(frappe.db.get_value("Bulk WhatsApp Message", bulk_name, "template"), doc.name)
         self.assertTrue(mock_request.called)
 
     @patch("frappe_whatsapp.frappe_whatsapp.doctype.whatsapp_templates.whatsapp_templates.make_request")

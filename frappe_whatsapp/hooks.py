@@ -231,11 +231,10 @@ doc_events = {
     }
 }
 
-# WhatsApp Message is a per-message log: it keeps its `template` as history and must
-# never block a template delete (idiomatic Frappe, like Communication/Comment).
-# NOTE: this hook is global (applies to every delete), which is why only the pure-log
-# WhatsApp Message is listed. Bulk WhatsApp Message is NOT here — a Bulk campaign is an
-# operational record (and links a Recipient List / Account), so it is handled per-case
-# in WhatsAppTemplates.on_trash (active campaigns block; Completed ones are unlinked).
-# WhatsApp Notification is likewise handled there (disabled + unlinked).
-ignore_links_on_delete = ["WhatsApp Message"]
+# All three keep their `template` reference as an audit trail — no code reads those
+# fields in a way that could crash after the template is deleted. Active Bulk campaigns
+# are explicitly blocked in WhatsAppTemplates.on_trash (throws before this hook runs),
+# so the hook never silently unblocks a live campaign; completed ones simply carry a
+# dangling link as history. Notifications are disabled in on_trash so they won't fire;
+# they also keep the reference so the admin can see which template needs replacing.
+ignore_links_on_delete = ["WhatsApp Message", "Bulk WhatsApp Message", "WhatsApp Notification"]

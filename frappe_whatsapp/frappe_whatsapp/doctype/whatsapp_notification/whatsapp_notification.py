@@ -112,9 +112,8 @@ class WhatsAppNotification(Document):
         Chunk-worker entry point: when enqueued, `items` is the chunk of contacts and
         `template` is re-fetched here; called directly it falls back to `_contact_list`.
         """
-        # A chunk may already be on the queue when the notification is disabled or its
-        # template deleted (which clears this reference); exit instead of looking up a
-        # blank/missing template and crashing.
+        # A chunk may already be queued when the notification is disabled after enqueue;
+        # exit instead of sending to a disabled notification or looking up a blank template.
         if self.disabled or not self.template:
             return
         if template is None:
@@ -142,8 +141,7 @@ class WhatsAppNotification(Document):
         Chunk-worker entry point: when enqueued, `items` is the chunk and `template` is
         re-fetched here; called directly it falls back to `_data_list`.
         """
-        # See send_simple_template: bail if the notification was disabled / unlinked
-        # after this chunk was enqueued.
+        # Same guard as send_simple_template: exit if disabled after the chunk was enqueued.
         if self.disabled or not self.template:
             return
         if template is None:

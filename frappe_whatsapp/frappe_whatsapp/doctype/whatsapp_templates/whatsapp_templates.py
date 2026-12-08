@@ -503,22 +503,15 @@ class WhatsAppTemplates(Document):
         }
 
     def on_trash(self):
-        # Bulk WhatsApp Message is NOT pure history: a campaign with work still to do
-        # needs this template (the scheduler/retry copies it into new messages), so block
-        # the delete for those and unlink only genuinely-finished ones (below). (Bulk is
-        # deliberately NOT in ignore_links_on_delete, which is global and would also let a
-        # Recipient List / Account be deleted out from under a campaign.)
+        # Block the delete if any Bulk campaign still has work to do with this template.
+        # "Completed" is not conclusive — create_single_message() can flip status to
+        # Completed after a recipient's message insert fails, and retry_failed() would
+        # recreate that missing recipient from the template. Gate on actual work remaining.
         bulk = frappe.get_all(
             "Bulk WhatsApp Message",
             filters={"template": self.name},
             fields=["name", "status", "recipient_count"],
         )
-        # A campaign still needs the template if it can still create messages from it:
-        # any non-Completed campaign, OR a "Completed" one that still has undispatched
-        # recipients. "Completed" is not conclusive — create_single_message() bumps
-        # sent_count and can flip status to Completed even when a recipient's message
-        # insert failed, and retry_failed() would recreate that missing recipient from
-        # the template. So gate on actual work remaining, not the status label.
         blocking = []
         for b in bulk:
             if b.status != "Completed":
@@ -534,20 +527,20 @@ class WhatsAppTemplates(Document):
                     "template: {1}. Complete or delete them first."
                 ).format(len(blocking), ", ".join(blocking))
             )
-        # The rest are fully-dispatched history -> unlink so they don't block.
-        for b in bulk:
-            frappe.db.set_value("Bulk WhatsApp Message", b.name, "template", "")
+        # Fully-dispatched campaigns keep their `template` reference as an audit trail
+        # (the reference becomes a dangling link, same as WhatsApp Message history).
+        # Bulk WhatsApp Message is in ignore_links_on_delete so it won't block the delete.
 
-        # Disable + unlink any WhatsApp Notification using this template before the
-        # framework's link check runs, so the delete isn't blocked and someone must
-        # pick a new template. `template` is mandatory on Notification, so clear it
-        # via db.set_value (bypasses the reqd validation). These writes are in the
-        # delete transaction, so a Meta failure in after_delete rolls them back too.
+        # Disable any WhatsApp Notification using this template so it won't fire after
+        # the template is gone. Keep the `template` reference intact as a history pointer
+        # (also a dangling link; in ignore_links_on_delete so it doesn't block the delete).
+        # These writes are in the delete transaction — a Meta failure in after_delete rolls
+        # them back too.
         notifs = frappe.get_all(
             "WhatsApp Notification", filters={"template": self.name}, pluck="name"
         )
         for n in notifs:
-            frappe.db.set_value("WhatsApp Notification", n, {"disabled": 1, "template": ""})
+            frappe.db.set_value("WhatsApp Notification", n, "disabled", 1)
         if notifs:
             # Stash the notice instead of showing it now: after_delete may still roll the
             # whole delete back (Meta error), and it emits its own Meta-status notice — we
