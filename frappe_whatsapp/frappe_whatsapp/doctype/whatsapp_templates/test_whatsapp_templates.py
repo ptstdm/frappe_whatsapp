@@ -470,15 +470,26 @@ class TestWhatsAppTemplates(IntegrationTestCase):
         doc.delete()
         self.assertFalse(frappe.db.exists("WhatsApp Templates", doc.name))
 
-    def _make_bulk_campaign(self, template_full_name, status):
+    def _make_bulk_campaign(self, template_full_name, status, recipient_count=0):
         """db_insert a Bulk WhatsApp Message referencing the template (no hooks)."""
         name = f"BULK-WA-TEST-{frappe.generate_hash(length=6)}"
         frappe.get_doc({
             "doctype": "Bulk WhatsApp Message", "name": name,
             "whatsapp_account": "Test WA Tmpl Account", "use_template": 1,
-            "template": template_full_name, "status": status,
+            "template": template_full_name, "status": status, "recipient_count": recipient_count,
         }).db_insert()
         return name
+
+    def _dispatch_bulk_message(self, bulk_name, template_full_name):
+        """A WhatsApp Message row dispatched by a bulk campaign (bulk_message_reference)."""
+        msg = frappe.get_doc({
+            "doctype": "WhatsApp Message", "type": "Outgoing", "to": "919900000002",
+            "message": "x", "content_type": "text", "template": template_full_name,
+            "whatsapp_account": "Test WA Tmpl Account", "bulk_message_reference": bulk_name,
+        })
+        msg.name = frappe.generate_hash(length=10)
+        msg.db_insert()
+        return msg.name
 
     @patch("frappe_whatsapp.frappe_whatsapp.doctype.whatsapp_templates.whatsapp_templates.make_request")
     def test_delete_blocked_by_active_bulk_campaign(self, mock_request):
@@ -493,15 +504,29 @@ class TestWhatsAppTemplates(IntegrationTestCase):
 
     @patch("frappe_whatsapp.frappe_whatsapp.doctype.whatsapp_templates.whatsapp_templates.make_request")
     def test_delete_unlinks_completed_bulk_campaign(self, mock_request):
-        """A Completed Bulk campaign is history: it is unlinked and the delete proceeds
-        (the per-recipient messages keep the template)."""
+        """A fully-dispatched Completed Bulk campaign is history: it is unlinked and the
+        delete proceeds (the per-recipient messages keep the template)."""
         mock_request.return_value = {}
         doc = self._make_deletable_template("test_tmpl_del_bulk_done", template_id="meta_bulk_done")
-        bulk_name = self._make_bulk_campaign(doc.name, "Completed")
+        bulk_name = self._make_bulk_campaign(doc.name, "Completed", recipient_count=1)
+        self._dispatch_bulk_message(bulk_name, doc.name)  # all recipients dispatched
         doc.delete()
         self.assertFalse(frappe.db.exists("WhatsApp Templates", doc.name))
         self.assertFalse(frappe.db.get_value("Bulk WhatsApp Message", bulk_name, "template"))
         self.assertTrue(mock_request.called)
+
+    @patch("frappe_whatsapp.frappe_whatsapp.doctype.whatsapp_templates.whatsapp_templates.make_request")
+    def test_delete_blocked_by_completed_bulk_with_undispatched(self, mock_request):
+        """A 'Completed' campaign that still has undispatched recipients keeps the
+        template: create_single_message() can flip status to Completed after an insert
+        failure, and retry_failed() would recreate the missing recipient from it."""
+        doc = self._make_deletable_template("test_tmpl_del_bulk_part", template_id="meta_bulk_part")
+        bulk_name = self._make_bulk_campaign(doc.name, "Completed", recipient_count=2)
+        self._dispatch_bulk_message(bulk_name, doc.name)  # only 1 of 2 dispatched
+        with self.assertRaises(frappe.ValidationError):
+            doc.delete()
+        self.assertTrue(frappe.db.exists("WhatsApp Templates", doc.name))
+        mock_request.assert_not_called()
 
     @patch("frappe_whatsapp.frappe_whatsapp.doctype.whatsapp_templates.whatsapp_templates.make_request")
     def test_delete_unreachable_with_stale_notfound_flag_still_raises(self, mock_request):

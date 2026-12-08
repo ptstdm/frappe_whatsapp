@@ -503,24 +503,39 @@ class WhatsAppTemplates(Document):
         }
 
     def on_trash(self):
-        # Bulk WhatsApp Message is NOT pure history: a non-Completed campaign still
-        # needs this template (the scheduler/retry copies it into new messages), so
-        # block the delete for those. A Completed campaign is history — unlink it so it
-        # doesn't block; the per-recipient WhatsApp Message rows keep the template.
-        # (Bulk is deliberately NOT in ignore_links_on_delete, which is global and
-        # would also let Recipient List / Account be deleted out from under a campaign.)
+        # Bulk WhatsApp Message is NOT pure history: a campaign with work still to do
+        # needs this template (the scheduler/retry copies it into new messages), so block
+        # the delete for those and unlink only genuinely-finished ones (below). (Bulk is
+        # deliberately NOT in ignore_links_on_delete, which is global and would also let a
+        # Recipient List / Account be deleted out from under a campaign.)
         bulk = frappe.get_all(
-            "Bulk WhatsApp Message", filters={"template": self.name}, fields=["name", "status"]
+            "Bulk WhatsApp Message",
+            filters={"template": self.name},
+            fields=["name", "status", "recipient_count"],
         )
-        active = [b.name for b in bulk if b.status != "Completed"]
-        if active:
+        # A campaign still needs the template if it can still create messages from it:
+        # any non-Completed campaign, OR a "Completed" one that still has undispatched
+        # recipients. "Completed" is not conclusive — create_single_message() bumps
+        # sent_count and can flip status to Completed even when a recipient's message
+        # insert failed, and retry_failed() would recreate that missing recipient from
+        # the template. So gate on actual work remaining, not the status label.
+        blocking = []
+        for b in bulk:
+            if b.status != "Completed":
+                blocking.append(b.name)
+                continue
+            dispatched = frappe.db.count("WhatsApp Message", {"bulk_message_reference": b.name})
+            if dispatched < (b.recipient_count or 0):
+                blocking.append(b.name)
+        if blocking:
             frappe.throw(
                 _(
                     "Cannot delete: {0} Bulk WhatsApp Message campaign(s) still use this "
                     "template: {1}. Complete or delete them first."
-                ).format(len(active), ", ".join(active))
+                ).format(len(blocking), ", ".join(blocking))
             )
-        for b in bulk:  # only Completed remain here
+        # The rest are fully-dispatched history -> unlink so they don't block.
+        for b in bulk:
             frappe.db.set_value("Bulk WhatsApp Message", b.name, "template", "")
 
         # Disable + unlink any WhatsApp Notification using this template before the
