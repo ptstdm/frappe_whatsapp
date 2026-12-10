@@ -503,21 +503,80 @@ class WhatsAppTemplates(Document):
         }
 
     def on_trash(self):
+        """Block delete if any Bulk WhatsApp Message or WhatsApp Notification is still using this template."""
+        bulk = frappe.get_all(
+            "Bulk WhatsApp Message",
+            filters={"template": self.name},
+            fields=["name", "status", "recipient_count"],
+        )
+        blocking = []
+        for b in bulk:
+            if b.status != "Completed":
+                blocking.append(b.name)
+                continue
+            dispatched = frappe.db.count("WhatsApp Message", {"bulk_message_reference": b.name})
+            if dispatched < (b.recipient_count or 0):
+                blocking.append(b.name)
+        if blocking:
+            frappe.throw(
+                _(
+                    "Cannot delete: {0} Bulk WhatsApp Message campaign(s) still use this "
+                    "template: {1}. Complete or delete them first."
+                ).format(len(blocking), ", ".join(blocking))
+            )
+        notifs = frappe.get_all(
+            "WhatsApp Notification", filters={"template": self.name}, pluck="name"
+        )
+        for n in notifs:
+            # Clearing template (reqd=1) requires set_value to bypass validation.
+            frappe.db.set_value("WhatsApp Notification", n, {"disabled": 1, "template": ""})
+        if notifs:
+            self.flags.delete_notices = [
+                _(
+                    "Disabled {0} WhatsApp Notification(s) that used this template: {1}. "
+                    "Pick a new template for them."
+                ).format(len(notifs), ", ".join(notifs))
+            ]
+
+    def _flush_delete_notices(self, extra=None):
+        """Emit one combined popup for everything the delete did (notifications
+        unlinked + Meta status), instead of several back-to-back alerts."""
+        notices = list(self.flags.get("delete_notices") or [])
+        if extra:
+            notices.append(extra)
+        if notices:
+            frappe.msgprint("<br><br>".join(notices), alert=True)
+
+    def after_delete(self):
+        if not self.actual_name or not self.id:
+            self._flush_delete_notices(
+                _("Template {0} had no Meta name/id; removed in Frappe only.").format(self.name)
+            )
+            return
+
         self.get_settings()
-        url = f"{self._url}/{self._version}/{self._business_id}/message_templates?name={self.actual_name}"
+        url = (
+            f"{self._url}/{self._version}/{self._business_id}"
+            f"/message_templates?name={self.actual_name}&hsm_id={self.id}"
+        )
         try:
             make_request("DELETE", url, headers=self._headers)
-        except Exception:
-            res = frappe.flags.integration_request.json().get("error", {})
-            if res.get("error_user_title") == "Message Template Not Found":
-                frappe.msgprint(
-                    "Deleted locally", res.get("error_user_title", "Error"), alert=True
+        except Exception as exc:
+            req = frappe.flags.integration_request
+            err = {}
+            if isinstance(exc, HTTPError) and req is not None:
+                try:
+                    err = (req.json() or {}).get("error", {})
+                except Exception:
+                    err = {}
+            if err.get("error_user_title") == "Message Template Not Found":
+                self._flush_delete_notices(
+                    _("Template was already removed on Meta; deleted in Frappe.")
                 )
-            else:
-                frappe.throw(
-                    msg=res.get("error_user_msg"),
-                    title=res.get("error_user_title", "Error"),
-                )
+                return
+            self._raise_meta_error(exc)
+        else:
+            self._flush_delete_notices()
 
     def get_header(self):
         """Get header format."""

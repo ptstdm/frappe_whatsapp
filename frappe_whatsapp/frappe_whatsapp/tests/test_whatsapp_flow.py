@@ -4,10 +4,10 @@
 import unittest
 import json
 import frappe
-from frappe.tests.utils import FrappeTestCase
+from frappe_whatsapp.testing import IntegrationTestCase
 
 
-class TestWhatsAppFlow(FrappeTestCase):
+class TestWhatsAppFlow(IntegrationTestCase):
     """Test cases for WhatsApp Flow feature."""
 
     def setUp(self):
@@ -315,7 +315,7 @@ class TestWhatsAppFlow(FrappeTestCase):
         self.assertIn("screens", flow_json)
 
 
-class TestWhatsAppFlowMessage(FrappeTestCase):
+class TestWhatsAppFlowMessage(IntegrationTestCase):
     """Test cases for sending WhatsApp Flow messages."""
 
     def test_flow_message_structure(self):
@@ -347,7 +347,7 @@ class TestWhatsAppFlowMessage(FrappeTestCase):
         # Here we just verify the expected fields exist in our implementation
 
 
-class TestFlowEndpoint(FrappeTestCase):
+class TestFlowEndpoint(IntegrationTestCase):
     """Test cases for flow endpoint handler."""
 
     def test_health_check(self):

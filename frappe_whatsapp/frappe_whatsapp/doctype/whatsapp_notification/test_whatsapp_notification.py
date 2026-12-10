@@ -268,3 +268,22 @@ class TestWhatsAppNotification(IntegrationTestCase):
         doc.insert(ignore_permissions=True)
         self.assertEqual(doc.notification_type, "Scheduler Event")
         self.assertEqual(doc.event_frequency, "Daily")
+
+    def test_disabled_chunk_worker_does_not_send(self):
+        """A queued simple-template chunk must exit when the notification was disabled
+        after it was enqueued, instead of sending (Finding 1)."""
+        doc = self._make_notification(notification_name="Test Notif Chunk Disabled", disabled=1)
+        doc._contact_list = ["919900112233"]
+        with patch.object(type(doc), "notify") as m_notify:
+            doc.send_simple_template()
+        m_notify.assert_not_called()
+
+    def test_unlinked_chunk_worker_does_not_send(self):
+        """A chunk whose template was cleared (the template was deleted) exits instead
+        of looking up a blank template and crashing (Finding 1)."""
+        doc = self._make_notification(notification_name="Test Notif Chunk Unlinked")
+        doc.template = ""
+        doc._contact_list = ["919900112233"]
+        with patch.object(type(doc), "notify") as m_notify:
+            doc.send_simple_template()
+        m_notify.assert_not_called()
