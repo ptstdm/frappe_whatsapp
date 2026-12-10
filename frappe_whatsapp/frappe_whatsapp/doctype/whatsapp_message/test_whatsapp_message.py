@@ -5,8 +5,6 @@ import json
 from unittest.mock import patch, MagicMock
 
 import frappe
-from frappe.tests.utils import FrappeTestCase
-
 from frappe_whatsapp.testing import IntegrationTestCase
 from frappe_whatsapp.utils import webhook
 
@@ -412,7 +410,7 @@ class TestWhatsAppMessage(IntegrationTestCase):
         self.assertIn("quick_reply", sub_types)
 
 
-class TestApplyWhatsappMessageStatus(FrappeTestCase):
+class TestApplyWhatsappMessageStatus(IntegrationTestCase):
     """apply_whatsapp_message_status retries through transient 1020/1213 and is non-fatal.
 
     Fully mocked — the WhatsApp Message row + frappe.db calls are patched, so no DB / no site state.
