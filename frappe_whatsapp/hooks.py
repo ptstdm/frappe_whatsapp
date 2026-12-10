@@ -231,4 +231,4 @@ doc_events = {
     }
 }
 
-ignore_links_on_delete = ["WhatsApp Message", "Bulk WhatsApp Message", "WhatsApp Notification"]
+ignore_links_on_delete = ["WhatsApp Message", "Bulk WhatsApp Message"]

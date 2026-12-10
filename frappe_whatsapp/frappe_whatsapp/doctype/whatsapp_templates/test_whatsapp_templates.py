@@ -378,9 +378,9 @@ class TestWhatsAppTemplates(IntegrationTestCase):
 
     @patch("frappe_whatsapp.frappe_whatsapp.doctype.whatsapp_templates.whatsapp_templates.make_request")
     def test_delete_used_template_removes_both_sides(self, mock_request):
-        """Case 1: a linked template deletes from Frappe + Meta; the message and
-        notification keep their `template` reference as an audit trail (dangling link),
-        and the notification is disabled so it won't fire."""
+        """Case 1: a linked template deletes from Frappe + Meta; the message keeps its
+        `template` reference as an audit trail; the notification is disabled and its
+        template reference cleared so it doesn't block the link check."""
         mock_request.return_value = {}
         doc = self._make_deletable_template("test_tmpl_del_used", template_id="meta_del_used")
         msg_name, notif_name = self._link_message_and_notification(doc.name)
@@ -388,8 +388,8 @@ class TestWhatsAppTemplates(IntegrationTestCase):
         self.assertFalse(frappe.db.exists("WhatsApp Templates", doc.name))
         self.assertTrue(frappe.db.exists("WhatsApp Message", msg_name))  # history kept
         self.assertEqual(frappe.db.get_value("WhatsApp Notification", notif_name, "disabled"), 1)
-        # template reference preserved as audit trail (not cleared)
-        self.assertEqual(frappe.db.get_value("WhatsApp Notification", notif_name, "template"), doc.name)
+        # template reference cleared so the link check is not blocked
+        self.assertFalse(frappe.db.get_value("WhatsApp Notification", notif_name, "template"))
         self.assertEqual(mock_request.call_count, 1)
         self.assertEqual(mock_request.call_args[0][0], "DELETE")
 

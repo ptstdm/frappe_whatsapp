@@ -528,7 +528,8 @@ class WhatsAppTemplates(Document):
             "WhatsApp Notification", filters={"template": self.name}, pluck="name"
         )
         for n in notifs:
-            frappe.db.set_value("WhatsApp Notification", n, "disabled", 1)
+            # Clearing template (reqd=1) requires set_value to bypass validation.
+            frappe.db.set_value("WhatsApp Notification", n, {"disabled": 1, "template": ""})
         if notifs:
             self.flags.delete_notices = [
                 _(
